@@ -53,6 +53,18 @@ function parseDeepSeekEffortLevel(model: string): { baseModel: string; effort: s
   return { baseModel: "deepseek-v4-pro", effort: matchedLevel };
 }
 
+// OpenCode Go GPT Responses rejects temperature and accepts top_p.
+function stripOpenCodeGoGptTemperature(
+  provider: string,
+  format: string | null,
+  model: string,
+  body: Record<string, unknown>
+): void {
+  if (provider === "opencode-go" && format === "openai-responses" && /^gpt-/i.test(model)) {
+    delete body.temperature;
+  }
+}
+
 export class OpencodeExecutor extends BaseExecutor {
   _requestFormat: string | null = null;
 
@@ -315,6 +327,7 @@ export class OpencodeExecutor extends BaseExecutor {
     }
     if (modifiedBody && typeof modifiedBody === "object" && !Array.isArray(modifiedBody)) {
       const mb = modifiedBody as Record<string, unknown>;
+      stripOpenCodeGoGptTemperature(this.provider, this._requestFormat, model, mb);
       const parsed = parseDeepSeekEffortLevel(model);
       if (parsed) {
         mb.model = parsed.baseModel;

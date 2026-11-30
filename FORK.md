@@ -1705,3 +1705,39 @@ The direct Gemini and Claude control cases keep their existing part order.
 Also registered the existing `tests/unit/codex-model-unsupported-not-429.test.ts`
 (covering `src/sse/services/auth.ts`) in `stryker.conf.json` so
 `check:mutation-test-coverage` passes without altering mutation targets or thresholds.
+
+## OpenCode Go GPT sampling parameters — 2026-11-30
+
+**Adapt** [OmniRoute #21589](https://github.com/cheaper-inference/OmniRoute/pull/21589),
+thanks @cristianob. Reviewed head `71315f74fd16b3994f0ca2277808ab8603410982`,
+merged as `e4621c5327dc52acb28de47438f48245947f6319` on November 30.
+
+OpenCode Go GPT models reject `temperature` on `/responses` and accept
+`top_p`. On frozen stable, OpenCode's executor extends `BaseExecutor` and
+never runs the shared parameter filter. Remove `temperature` from the cloned
+outbound body at the existing executor boundary for OpenCode Go GPT Responses
+requests. This keeps the existing format resolver and preserves `top_p`.
+
+An offline HTTP mock reproduces the rejection for translated Chat Completions
+and native Responses payloads. Controls cover Grok on Responses, DeepSeek on
+Chat Completions, OpenCode Zen and caller input immutability.
+
+### Dependency audit repair — 2026-11-30
+
+Resolved the blocking `npm run audit:deps` critical advisories (present on
+unchanged `07f5ef99d` and candidate) with minimal version bumps and no new
+dependencies, allowlist changes, or audit threshold relaxations:
+
+- `next`: `~16.3.4` → `~16.4.6` (`package.json`, `package-lock.json`) — resolves
+  three critical Next.js RCE advisories (`next/og`, SVG Image Optimization,
+  `use cache` typed arrays) plus remaining 16.3.x–16.4.4 advisories.
+- `proxy-addr`: `2.0.7` → `2.0.8` (`package-lock.json`, within `express`'s
+  `^2.0.7` range) — resolves critical IPv4-mapped IPv6 trust-subnet spoofing
+  (GHSA-jqcg-44mw-7w3h).
+- `concurrently`: `10.0.3` → `10.0.7` (`package-lock.json`, devDependency
+  `^10.0.3`), updating `shell-quote` `1.8.4` → `1.12.0` — resolves critical
+  `quote()` command injection (GHSA-pqg4-j6r4-53mv) and high `parse()` DoS
+  (GHSA-395f-4hp3-45gv).
+- `tar`: `7.5.16` → `7.5.24` (`electron/package-lock.json`, within
+  `app-builder-lib`/`node-gyp` `^7.5.x` ranges) — resolves critical
+  decompression/parse DoS (GHSA-23hp-3jrh-7fpw) for `audit:electron`.
