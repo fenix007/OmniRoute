@@ -1,5 +1,6 @@
 // Codex Responses-API tool normalization (hosted-tool passthrough + free-plan gating).
 // Self-contained helpers for declarations and tool choices (console.debug only).
+import { stripUniqueItemsFromSchema } from "./schemaSanitizer.ts";
 
 // Responses-API hosted tool types that OpenAI/Codex executes server-side.
 // These arrive shaped as `{ type, ...params }` with no `function` object and no `name` —
@@ -35,13 +36,38 @@ function toolRecord(value: unknown): Tool | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Tool) : null;
 }
 
+function normalizeAdditionalToolSchemas(value: unknown): unknown {
+  const tool = toolRecord(value);
+  if (!tool) return value;
+  if (tool.type === "namespace" && Array.isArray(tool.tools)) {
+    const tools = tool.tools.map(normalizeAdditionalToolSchemas);
+    return tools.some((item, idx) => item !== (tool.tools as unknown[])[idx])
+      ? { ...tool, tools }
+      : tool;
+  }
+  if (tool.type !== "function" || !toolRecord(tool.parameters)) return value;
+  const parameters = stripUniqueItemsFromSchema(tool.parameters as Tool);
+  return parameters === tool.parameters ? tool : { ...tool, parameters };
+}
+
+function normalizeAdditionalTools(input: unknown): void {
+  if (!Array.isArray(input)) return;
+  for (const item of input) {
+    const record = toolRecord(item);
+    if (record?.type === "additional_tools" && Array.isArray(record.tools)) {
+      record.tools = record.tools.map(normalizeAdditionalToolSchemas);
+    }
+  }
+}
+
 function namespaceToolNames(tool: Tool, validToolNames: Set<string>): void {
   if (!Array.isArray(tool.tools)) return;
-  for (const sub of tool.tools) {
+  tool.tools = tool.tools.map((sub) => {
     const subTool = toolRecord(sub);
     const name = typeof subTool?.name === "string" ? subTool.name.trim().slice(0, 128) : "";
     if (name) validToolNames.add(name);
-  }
+    return normalizeAdditionalToolSchemas(sub);
+  });
 }
 
 function functionProperty(tool: Tool, nested: Tool | null, key: string, type: string): unknown {
@@ -56,8 +82,9 @@ function normalizeFunctionTool(tool: Tool, validToolNames: Set<string>): boolean
   const name = (rawName ?? "").trim();
   if (!name) return false;
   const description = functionProperty(tool, nested, "description", "string") ?? "";
-  const parameters = toolRecord(tool.parameters) ??
+  const rawParameters = toolRecord(tool.parameters) ??
     toolRecord(nested?.parameters) ?? { type: "object", properties: {} };
+  const parameters = stripUniqueItemsFromSchema(rawParameters);
   const strict = functionProperty(tool, nested, "strict", "boolean");
   const deferLoading = functionProperty(tool, nested, "defer_loading", "boolean");
   // Flatten Chat function declarations to the Responses wire shape, preserving deferred tools.
@@ -128,6 +155,7 @@ function validateToolChoice(body: Tool, validNames: Set<string>): void {
 }
 
 export function normalizeCodexTools(body: Tool, options?: ToolOptions): void {
+  normalizeAdditionalTools(body.input);
   if (!Array.isArray(body.tools)) {
     if (body.tool_choice === "auto" || body.tool_choice === "none") delete body.tool_choice;
     return;
