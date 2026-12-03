@@ -1779,3 +1779,19 @@ and no new dependencies, allowlist edits, or threshold relaxations:
   `electron/package-lock.json`, within all existing `^7.0.x` ranges) — resolves
   critical Windows batch command injection (GHSA-ghv9-86vm-4v8m) for both root
   and `audit:electron`.
+
+## Claude Code CLI version alignment — 2026-12-03
+
+- **Adapt** [OmniRoute #22001](https://github.com/cheaper-inference/OmniRoute/pull/22001)
+  (OPEN on December 3 at head `6881107c52e14898d08136c1b1f1bac1bd042496`),
+  thanks @adevwithpurpose. Anthropic rejects older `claude-cli` versions on newer
+  Claude models with HTTP 400 (`version 2.1.290 or newer is required`). Frozen
+  `v3.8.48` uses static lockstep constants rather than upstream's newer
+  `claudeCodeClient.ts` npm-registry cache; bump the pinned Claude Code CLI
+  version (`2.1.207` → `2.1.335`, verified live against `@anthropic-ai/claude-code`
+  on npm) and bundled `@anthropic-ai/sdk` stainless package header (`0.94.0` →
+  `0.112.1`) in lockstep across `open-sse/executors/claudeIdentity.ts`,
+  `open-sse/config/anthropicHeaders.ts`, `open-sse/services/claudeCodeCompatible.ts`,
+  `open-sse/services/ccBridgeTransforms.ts`, `open-sse/config/glmProvider.ts`,
+  and `src/shared/constants/clientIdentityProfiles.ts`, plus the lockstep tests
+  and `tests/snapshots/provider/translate-path.json`.

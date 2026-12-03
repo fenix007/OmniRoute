@@ -38,8 +38,23 @@ test("Claude CLI version constants are in lockstep across all 4 sources", () => 
   );
 });
 
-test("Claude CLI is pinned to the captured 2.1.207 release", () => {
-  assert.equal(id.CLAUDE_CODE_VERSION, "2.1.207");
+test("Claude CLI pin clears Anthropic's Fable 5.2 / Opus 5.5 model gate (>= 2.1.290)", () => {
+  const [major, minor, patch] = id.CLAUDE_CODE_VERSION.split(".").map(Number);
+  const meetsGate = major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 290)));
+  assert.ok(
+    meetsGate,
+    `claude-cli pin ${id.CLAUDE_CODE_VERSION} < 2.1.290 — Anthropic rejects newer models with HTTP 400`
+  );
+});
+
+test("Claude CLI is pinned to the captured 2.1.335 release and stainless SDK in lockstep", () => {
+  assert.equal(id.CLAUDE_CODE_VERSION, "2.1.335");
+  assert.equal(id.CLAUDE_CODE_STAINLESS_VERSION, "0.112.1");
+  assert.equal(hdr.CLAUDE_CLI_STAINLESS_PACKAGE_VERSION, id.CLAUDE_CODE_STAINLESS_VERSION);
+  assert.equal(
+    compat.CLAUDE_CODE_COMPATIBLE_STAINLESS_PACKAGE_VERSION,
+    id.CLAUDE_CODE_STAINLESS_VERSION
+  );
 });
 
 test("Codex client is pinned to the captured 0.169.0 release", () => {

@@ -30,7 +30,7 @@ const CLAUDE_CLI_PROFILE: ClientIdentityProfile = Object.freeze({
   id: "claude-cli",
   label: "Claude CLI",
   headers: Object.freeze({
-    "User-Agent": "claude-cli/2.1.207 (external, cli)",
+    "User-Agent": "claude-cli/2.1.335 (external, cli)",
     "X-App": "cli",
   }),
 });
