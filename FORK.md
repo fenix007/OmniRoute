@@ -1822,3 +1822,12 @@ and no new dependencies, allowlist edits, or threshold relaxations:
     precedence and multi-entry max selection) are now honored before falling
     back to English prose parsing.
   - Regression coverage: `tests/unit/antigravity-rpc-errors.test.ts`.
+
+## Codex CLI client version alignment — 2026-12-03
+
+- **Fork alignment:** bumped pinned Codex CLI identity version (`0.169.0` →
+  `0.173.0`, verified live against `@openai/codex` `latest` on npm) in lockstep
+  across `open-sse/config/codexClient.ts`,
+  `src/shared/constants/clientIdentityProfiles.ts`, and `Dockerfile`
+  (`runner-cli` stage), plus all Codex identity, discovery, WebSocket, and
+  `tests/snapshots/provider/translate-path.json` snapshot tests.
