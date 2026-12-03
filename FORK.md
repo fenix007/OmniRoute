@@ -1831,3 +1831,21 @@ and no new dependencies, allowlist edits, or threshold relaxations:
   `src/shared/constants/clientIdentityProfiles.ts`, and `Dockerfile`
   (`runner-cli` stage), plus all Codex identity, discovery, WebSocket, and
   `tests/snapshots/provider/translate-path.json` snapshot tests.
+
+## Kiro IDE client identity alignment — 2026-12-03
+
+- **Adapt** [OmniRoute #19626](https://github.com/cheaper-inference/OmniRoute/pull/19626)
+  (reviewed head `b010ff8099dc7e111c6b54f963a62a02aea4a332`) with live Kiro IDE
+  version `1.6.32` (verified against `https://kiro.dev/changelog/ide/`).
+  AWS CodeWhisperer began rejecting Kiro requests carrying legacy `kiro-ide/1.0.0`,
+  `KiroIDE-0.10.32`, or unversioned `KiroIDE` headers with HTTP 400
+  (`This version of Kiro is no longer supported. Please update to the latest version of Kiro to continue.`).
+  Unified Kiro IDE identity in pure module `open-sse/config/kiroClientIdentity.ts`
+  (`KIRO_IDE_VERSION_PIN = "1.6.32"`, newer-only `KIRO_IDE_VERSION` and
+  `KIRO_USER_AGENT` override guards) and wired it into
+  `open-sse/config/providerHeaderProfiles.ts`, `open-sse/executors/kiro.ts`
+  (with deterministic per-connection SHA-256 `machineId`),
+  `open-sse/services/kiroModels.ts`, and `open-sse/services/usage/kiro.ts`,
+  plus `.env.example`, `docs/reference/ENVIRONMENT.md`,
+  `tests/snapshots/provider/translate-path.json`, and
+  `tests/unit/kiro-client-identity.test.ts`.

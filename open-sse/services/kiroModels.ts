@@ -28,14 +28,10 @@ import { createHash } from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
 
 import { resolveKiroRuntimeRegion } from "./kiroRegion.ts";
+import { buildKiroUserAgentHeaders } from "../config/kiroClientIdentity.ts";
 
 type RawRecord = Record<string, unknown>;
 
-const KIRO_RUNTIME_SDK_VERSION = "1.0.0";
-const KIRO_AGENT_OS = "windows";
-const KIRO_AGENT_OS_VERSION = "10.0.26200";
-const KIRO_NODE_VERSION = "22.21.1";
-const KIRO_IDE_VERSION = "0.10.32";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const catalogCache = new Map<string, { expiresAt: number; models: KiroModel[] }>();
@@ -248,16 +244,11 @@ function buildKiroFingerprintHeaders(providerSpecificData: unknown, accessToken:
     accessToken ||
     "kiro-anonymous";
   const machineId = createHash("sha256").update(String(seed)).digest("hex");
-  const userAgent =
-    `aws-sdk-js/${KIRO_RUNTIME_SDK_VERSION} ua/2.1 ` +
-    `os/${KIRO_AGENT_OS}#${KIRO_AGENT_OS_VERSION} ` +
-    `lang/js md/nodejs#${KIRO_NODE_VERSION} ` +
-    `api/codewhispererruntime#${KIRO_RUNTIME_SDK_VERSION} m/N,E ` +
-    `KiroIDE-${KIRO_IDE_VERSION}-${machineId}`;
+  const kiroUa = buildKiroUserAgentHeaders({ client: "runtime", machineId });
 
   return {
-    "User-Agent": userAgent,
-    "x-amz-user-agent": `aws-sdk-js/${KIRO_RUNTIME_SDK_VERSION} KiroIDE-${KIRO_IDE_VERSION}-${machineId}`,
+    "User-Agent": kiroUa["User-Agent"],
+    "x-amz-user-agent": kiroUa["X-Amz-User-Agent"],
     "x-amzn-kiro-agent-mode": "vibe",
     "x-amzn-codewhisperer-optout": "true",
     "amz-sdk-request": "attempt=1; max=1",

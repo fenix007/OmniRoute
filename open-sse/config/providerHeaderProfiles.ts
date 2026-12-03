@@ -1,4 +1,5 @@
 import { antigravityUserAgent } from "../services/antigravityHeaders.ts";
+import { buildKiroUserAgentHeaders } from "./kiroClientIdentity.ts";
 
 export const GITHUB_COPILOT_API_VERSION = "2026-06-01";
 export const GITHUB_COPILOT_EDITOR_VERSION = "vscode/1.126.0";
@@ -21,8 +22,9 @@ export const QWEN_SEC_FETCH_MODE = "cors";
 
 export const QODER_DEFAULT_USER_AGENT = "Qoder-Cli";
 
-export const KIRO_SDK_USER_AGENT = "AWS-SDK-JS/3.0.0 kiro-ide/1.0.0";
-export const KIRO_AMZ_USER_AGENT = "aws-sdk-js/3.0.0 kiro-ide/1.0.0";
+const DEFAULT_KIRO_STREAMING_HEADERS = buildKiroUserAgentHeaders({ client: "streaming" });
+export const KIRO_SDK_USER_AGENT = DEFAULT_KIRO_STREAMING_HEADERS["User-Agent"];
+export const KIRO_AMZ_USER_AGENT = DEFAULT_KIRO_STREAMING_HEADERS["X-Amz-User-Agent"];
 export const KIRO_STREAMING_TARGET =
   "AmazonCodeWhispererStreamingService.GenerateAssistantResponse";
 
@@ -163,12 +165,13 @@ export function getAntigravityProviderHeaders(): Record<string, string> {
 export function getKiroServiceHeaders(
   accept = "application/vnd.amazon.eventstream"
 ): Record<string, string> {
+  const kiroUa = buildKiroUserAgentHeaders({ client: "streaming" });
   return {
     "Content-Type": "application/json",
     Accept: accept,
     "X-Amz-Target": KIRO_STREAMING_TARGET,
-    "User-Agent": KIRO_SDK_USER_AGENT,
-    "X-Amz-User-Agent": KIRO_AMZ_USER_AGENT,
+    "User-Agent": kiroUa["User-Agent"],
+    "X-Amz-User-Agent": kiroUa["X-Amz-User-Agent"],
   };
 }
 

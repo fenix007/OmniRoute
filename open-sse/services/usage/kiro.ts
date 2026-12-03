@@ -23,6 +23,7 @@ import {
   KIRO_EXTERNAL_IDP_TOKEN_TYPE_HEADER,
   KIRO_EXTERNAL_IDP_TOKEN_TYPE_VALUE,
 } from "../kiroExternalIdp.ts";
+import { buildKiroUserAgentHeaders } from "../../config/kiroClientIdentity.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -129,6 +130,7 @@ export async function discoverKiroProfileArn(
   try {
     const isApiKey = authMethod === "api_key";
     const headers: Record<string, string> = {
+      ...buildKiroUserAgentHeaders({ client: "runtime" }),
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/x-amz-json-1.0",
       "x-amz-target": "AmazonCodeWhispererService.ListAvailableProfiles",
@@ -206,11 +208,7 @@ function buildKiroUsageAttempts(opts: {
       run: () =>
         fetch(`${CODEWHISPERER_BASE_URL}/getUsageLimits?${usageParams.toString()}`, {
           method: "GET",
-          headers: {
-            ...authHeaders,
-            "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE",
-            "user-agent": "aws-sdk-js/1.0.0 KiroIDE",
-          },
+          headers: authHeaders,
         }),
     },
     {
@@ -236,6 +234,7 @@ function buildKiroAuthHeaders(
   providerSpecificData?: JsonRecord
 ): Record<string, string> {
   const authHeaders: Record<string, string> = {
+    ...buildKiroUserAgentHeaders({ client: "runtime" }),
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
   };
@@ -384,9 +383,7 @@ export async function getKiroUsage(accessToken?: string, providerSpecificData?: 
     // HTTP-status failure (most informative) over a network-level error.
     throw new Error(
       outcome.lastHttpFailure ||
-        (errors.length > 0
-          ? errors[errors.length - 1]
-          : "no usage endpoint responded")
+        (errors.length > 0 ? errors[errors.length - 1] : "no usage endpoint responded")
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

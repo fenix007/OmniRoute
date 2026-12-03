@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   BaseExecutor,
   mergeUpstreamExtraHeaders,
@@ -6,6 +7,11 @@ import {
   type ProviderCredentials,
 } from "./base.ts";
 import { PROVIDERS } from "../config/constants.ts";
+import {
+  buildKiroUserAgentHeaders,
+  kiroUserAgentIdeVersion,
+  resolveKiroUserAgentOverride,
+} from "../config/kiroClientIdentity.ts";
 import { v4 as uuidv4 } from "uuid";
 import { refreshKiroToken } from "../services/tokenRefresh.ts";
 import {
@@ -177,6 +183,17 @@ export function resolveKiroRegion(
 // kiroRuntimeHost from this executor keep working.
 export { kiroRuntimeHost };
 
+function deriveKiroMachineId(credentials: ProviderCredentials, token?: string): string {
+  const psd = (credentials.providerSpecificData || {}) as Record<string, unknown>;
+  const seed =
+    (typeof credentials.connectionId === "string" && credentials.connectionId.trim()) ||
+    (typeof psd.clientId === "string" && psd.clientId.trim()) ||
+    (typeof psd.profileArn === "string" && psd.profileArn.trim()) ||
+    token ||
+    "kiro-anonymous";
+  return createHash("sha256").update(seed).digest("hex");
+}
+
 /**
  * KiroExecutor - Executor for Kiro AI (AWS CodeWhisperer)
  * Uses AWS CodeWhisperer streaming API with AWS EventStream binary format
@@ -188,14 +205,6 @@ export class KiroExecutor extends BaseExecutor {
 
   buildHeaders(credentials: ProviderCredentials, stream = true) {
     void stream;
-    const headers = {
-      ...this.config.headers,
-      "Amz-Sdk-Request": "attempt=1; max=3",
-      "Amz-Sdk-Invocation-Id": uuidv4(),
-      "x-amzn-bedrock-cache-control": "enable",
-      "anthropic-beta": "prompt-caching-2024-07-31",
-    };
-
     const authMethod =
       typeof credentials.providerSpecificData?.authMethod === "string"
         ? credentials.providerSpecificData.authMethod
@@ -204,6 +213,30 @@ export class KiroExecutor extends BaseExecutor {
     const token = isApiKey
       ? credentials.apiKey || credentials.accessToken
       : credentials.accessToken;
+
+    const machineId = deriveKiroMachineId(credentials, token);
+    const overrideUa = resolveKiroUserAgentOverride(process.env.KIRO_USER_AGENT);
+    const overrideVersion = overrideUa
+      ? (kiroUserAgentIdeVersion(overrideUa) ?? undefined)
+      : undefined;
+    const kiroUa = buildKiroUserAgentHeaders({
+      client: "streaming",
+      machineId,
+      version: overrideVersion,
+    });
+
+    const headers: Record<string, string> = {
+      ...this.config.headers,
+      ...kiroUa,
+      "Amz-Sdk-Request": "attempt=1; max=3",
+      "Amz-Sdk-Invocation-Id": uuidv4(),
+      "x-amzn-bedrock-cache-control": "enable",
+      "anthropic-beta": "prompt-caching-2024-07-31",
+    };
+
+    if (overrideUa) {
+      headers["User-Agent"] = overrideUa;
+    }
 
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
