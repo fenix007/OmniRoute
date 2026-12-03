@@ -4,6 +4,7 @@ import {
   isDailyQuotaExhausted,
   isOAuthInvalidToken,
 } from "./accountFallback.ts";
+import { hasTypedGoogleRpcTosViolation } from "./antigravityRpcErrors.ts";
 import { getProviderCategory, getRegistryEntry } from "../config/providerRegistry.ts";
 
 // Terminal stop signals where an empty content payload is still a legitimate,
@@ -116,6 +117,17 @@ function shouldPreserveQuotaSignalsFor429(provider?: string | null): boolean {
   return getProviderCategory(provider) === "oauth";
 }
 
+function isDeactivatedForbidden(
+  statusCode: number,
+  accountDeactivated: boolean,
+  responseBody: unknown
+): boolean {
+  return (
+    statusCode === 403 &&
+    (accountDeactivated || hasTypedGoogleRpcTosViolation(statusCode, responseBody))
+  );
+}
+
 export function classifyProviderError(
   statusCode: number,
   responseBody: unknown,
@@ -164,7 +176,7 @@ export function classifyProviderError(
   }
 
   if (statusCode === 402) return PROVIDER_ERROR_TYPES.QUOTA_EXHAUSTED;
-  if (statusCode === 403 && accountDeactivated) {
+  if (isDeactivatedForbidden(statusCode, accountDeactivated, responseBody)) {
     return PROVIDER_ERROR_TYPES.ACCOUNT_DEACTIVATED;
   }
   if (statusCode === 403) {

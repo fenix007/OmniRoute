@@ -23,6 +23,10 @@ import {
 } from "../services/antigravityHeaders.ts";
 import { classify429, decide429, type Decision } from "../services/antigravity429Engine.ts";
 import {
+  isForbiddenRetryableWithoutProject,
+  resolveAntigravityBodyRetryMs,
+} from "../services/antigravityRpcErrors.ts";
+import {
   injectCreditsField,
   shouldRetryWithCredits,
   shouldUseCreditsFirst,
@@ -1266,7 +1270,7 @@ export class AntigravityExecutor extends BaseExecutor {
           signal,
         });
 
-        if (response.status === HTTP_STATUS.FORBIDDEN && finalHeaders["x-goog-user-project"]) {
+        if (await isForbiddenRetryableWithoutProject(response, finalHeaders)) {
           const retryHeaders = { ...finalHeaders };
           removeHeaderCaseInsensitive(retryHeaders, "x-goog-user-project");
           log?.debug?.("RETRY", "403 with x-goog-user-project, retrying once without it");
@@ -1312,8 +1316,10 @@ export class AntigravityExecutor extends BaseExecutor {
                 }
               }
 
-              // 1. Try to parse explicit retry time from message
-              const parsedRetryMs = this.parseRetryFromErrorMessage(errorMessage);
+              // 1. Try to parse explicit retry time from structured RPC details or prose message
+              const parsedRetryMs = resolveAntigravityBodyRetryMs(errorJson, errorMessage, (msg) =>
+                this.parseRetryFromErrorMessage(msg)
+              );
 
               // 2. Classify 429 (pass header-parsed retry hint as fallback
               //    signal — multi-hour Retry-After upgrades rate_limited to

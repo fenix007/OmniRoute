@@ -1795,3 +1795,30 @@ and no new dependencies, allowlist edits, or threshold relaxations:
   `open-sse/services/ccBridgeTransforms.ts`, `open-sse/config/glmProvider.ts`,
   and `src/shared/constants/clientIdentityProfiles.ts`, plus the lockstep tests
   and `tests/snapshots/provider/translate-path.json`.
+
+## Antigravity hardening — 2026-12-03
+
+- **Adapt** [OmniRoute #19877](https://github.com/cheaper-inference/OmniRoute/pull/19877)
+  (MERGED December 3 as `f3f1d667a3322d90c24b3478eb4d1da12a469189`, head
+  `46614c11b2a9dbc81f38e3fff614ed87d88a1e16`), thanks @adevwithpurpose.
+  `open-sse/services/antigravityVersion.ts` previously cached only successful
+  lookups, so a refused release-feed / GitHub anonymous rate-limit response
+  re-triggered both network probes on every Antigravity request. Added a
+  15-minute failure backoff (`ANTIGRAVITY_VERSION_FAILURE_BACKOFF_MS`) cleared on
+  recovery, seed, or cache reset. Regression coverage:
+  `tests/unit/antigravity-version.test.ts`.
+- **Adapt behavior** from [CLIProxyAPI `5cbb1255c5`](https://github.com/router-for-me/CLIProxyAPI/commit/5cbb1255c50c4cca61ecc0d37bc9a2f41585451e)
+  and [CLIProxyAPI `251c401d95`](https://github.com/router-for-me/CLIProxyAPI/commit/251c401d951a18cd7d91f216ca08301cacb63126)
+  into a pure TypeScript module `open-sse/services/antigravityRpcErrors.ts`
+  wired into `open-sse/services/errorClassifier.ts` and
+  `open-sse/executors/antigravity.ts`:
+  - Typed HTTP 403 `google.rpc.ErrorInfo` `TOS_VIOLATION` envelopes (in
+    `error.details`, `response.error.details`, or top-level `details`) now
+    classify as `ACCOUNT_DEACTIVATED` for both `antigravity` and `agy` and skip
+    the `x-goog-user-project` retry; untyped legacy details and non-403
+    responses preserve recoverable behavior.
+  - Structured 429/503 retry delays (`RetryInfo.retryDelay`/`retry_delay` and
+    `ErrorInfo.metadata.quotaResetDelay`/`quota_reset_delay`, with camelCase
+    precedence and multi-entry max selection) are now honored before falling
+    back to English prose parsing.
+  - Regression coverage: `tests/unit/antigravity-rpc-errors.test.ts`.
