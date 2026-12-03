@@ -1741,3 +1741,41 @@ dependencies, allowlist changes, or audit threshold relaxations:
 - `tar`: `7.5.16` → `7.5.24` (`electron/package-lock.json`, within
   `app-builder-lib`/`node-gyp` `^7.5.x` ranges) — resolves critical
   decompression/parse DoS (GHSA-23hp-3jrh-7fpw) for `audit:electron`.
+
+## Codex `uniqueItems` and Chat-to-Responses `tool_choice` — 2026-12-03
+
+- **Adapt** [OmniRoute #21597](https://github.com/cheaper-inference/OmniRoute/pull/21597),
+  thanks @mrnim94. Reviewed head `673ad4500a02aa3998f6da7bd36e121e81a34788`,
+  merged as `2ee452357859a0323a9d3139083ce88a801a99e1` on December 3.
+  OpenAI Codex Responses rejects tool parameter schemas containing `uniqueItems`.
+  Frozen `v3.8.48` lacks upstream's newer `schemaValueShapes.ts` helper, so
+  `open-sse/executors/codex/schemaSanitizer.ts` implements a copy-on-write
+  `stripUniqueItemsFromSchema` wired into `normalizeCodexTools` for top-level
+  `tools` (flat, nested Chat-wrapped, and `namespace` groups) and
+  `input[].additional_tools`. User property names (`properties.uniqueItems`,
+  `$defs.uniqueItems`, `definitions.uniqueItems`, `required`) and literal values
+  (`const`, `default`, `enum`, `examples`) are preserved without mutating caller
+  inputs. Regression coverage: `tests/unit/codex-tools-unique-items.test.ts`
+  (reproduced red on `ae37b4622`, green after adaptation).
+- **Adapt** [OmniRoute #21591](https://github.com/cheaper-inference/OmniRoute/pull/21591),
+  thanks @youssefvdel. Reviewed head `8e1e82d10a037d7637940c80fe4724bb32ac0d22`,
+  merged as `3d4564a49322334132a435ee63479aab3ba00ec1` on December 3.
+  In `open-sse/translator/request/openai-responses/helpers.ts` and
+  `toResponses.ts`, `normalizeResponsesToolChoice` unwraps `{ type: "auto" | "required" | "none" }`
+  to string modes, trims declared function names and flattened `tool_choice.function.name`,
+  and preserves extra fields such as `namespace`, `allowed_tools`, and already-flat
+  or unknown choice shapes. Upstream's newer `opencodeResponsesFields.ts` tool-rewriting
+  layer is absent on `v3.8.48` and was not imported. Regression coverage:
+  `tests/unit/responses-tool-choice.test.ts` (reproduced red on `ae37b4622`, green
+  after adaptation).
+
+### Dependency audit repair — 2026-12-03
+
+Resolved the blocking `npm run audit:deps` critical advisory (reproduced on
+unchanged `ae37b4622` and candidate) with a minimal transitive lockfile bump
+and no new dependencies, allowlist edits, or threshold relaxations:
+
+- `cross-spawn`: `7.0.6` → `7.1.2` (`package-lock.json` and
+  `electron/package-lock.json`, within all existing `^7.0.x` ranges) — resolves
+  critical Windows batch command injection (GHSA-ghv9-86vm-4v8m) for both root
+  and `audit:electron`.
