@@ -5,6 +5,7 @@ const ANTIGRAVITY_GITHUB_RELEASE_URL =
 
 export const ANTIGRAVITY_VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const ANTIGRAVITY_VERSION_FETCH_TIMEOUT_MS = 5_000;
+export const ANTIGRAVITY_VERSION_FAILURE_BACKOFF_MS = 15 * 60 * 1000;
 // Floor version synced with Antigravity-Manager v4.2.0 KNOWN_STABLE_VERSION.
 export const ANTIGRAVITY_FALLBACK_VERSION = "4.2.0";
 
@@ -17,6 +18,7 @@ type FetchLike = typeof fetch;
 
 let versionCache: VersionCache | null = null;
 let inFlightRequest: Promise<string> | null = null;
+let failedAt: number | undefined;
 
 function normalizeVersion(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -123,6 +125,10 @@ export async function resolveAntigravityVersion(fetchImpl: FetchLike = fetch): P
     return inFlightRequest;
   }
 
+  if (failedAt !== undefined && now - failedAt < ANTIGRAVITY_VERSION_FAILURE_BACKOFF_MS) {
+    return pickNewestVersion(versionCache?.version, ANTIGRAVITY_FALLBACK_VERSION);
+  }
+
   inFlightRequest = (async () => {
     const resolved = await fetchLatestAntigravityVersion(fetchImpl);
     const version = resolved
@@ -134,6 +140,9 @@ export async function resolveAntigravityVersion(fetchImpl: FetchLike = fetch): P
         fetchedAt: Date.now(),
         version,
       };
+      failedAt = undefined;
+    } else {
+      failedAt = Date.now();
     }
 
     return version;
@@ -155,9 +164,11 @@ export function seedAntigravityVersionCache(version: string, fetchedAt = Date.no
     fetchedAt,
     version,
   };
+  failedAt = undefined;
 }
 
 export function clearAntigravityVersionCache(): void {
   versionCache = null;
   inFlightRequest = null;
+  failedAt = undefined;
 }

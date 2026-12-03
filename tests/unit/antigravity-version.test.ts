@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   ANTIGRAVITY_FALLBACK_VERSION,
   ANTIGRAVITY_VERSION_CACHE_TTL_MS,
+  ANTIGRAVITY_VERSION_FAILURE_BACKOFF_MS,
   clearAntigravityVersionCache,
   getCachedAntigravityVersion,
   resolveAntigravityVersion,
@@ -91,4 +92,44 @@ test("resolveAntigravityVersion parses GitHub-style tag_name payloads with or wi
   };
 
   assert.equal(await resolveAntigravityVersion(fetchMock as typeof fetch), "4.2.3");
+});
+
+test("resolveAntigravityVersion backs off a failed lookup for 15 minutes before retrying", async () => {
+  let now = 10_000;
+  Date.now = () => now;
+
+  let calls = 0;
+  const rateLimitedFetch = async () => {
+    calls += 1;
+    return new Response("API rate limit exceeded", { status: 403 });
+  };
+
+  assert.equal(
+    await resolveAntigravityVersion(rateLimitedFetch as typeof fetch),
+    ANTIGRAVITY_FALLBACK_VERSION
+  );
+  // First attempt probes both configured sources once.
+  const callsAfterFirstFailure = calls;
+  assert.equal(callsAfterFirstFailure, 2);
+
+  // Subsequent requests within the 15-minute backoff window must not hit the network.
+  now += ANTIGRAVITY_VERSION_FAILURE_BACKOFF_MS - 1;
+  assert.equal(
+    await resolveAntigravityVersion(rateLimitedFetch as typeof fetch),
+    ANTIGRAVITY_FALLBACK_VERSION
+  );
+  assert.equal(calls, callsAfterFirstFailure);
+
+  // Once the backoff elapses, a fresh lookup runs and recovers.
+  now += 1;
+  const recoveredFetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify([{ version: "4.4.0" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  assert.equal(await resolveAntigravityVersion(recoveredFetch as typeof fetch), "4.4.0");
+  assert.equal(calls, callsAfterFirstFailure + 1);
+  assert.equal(getCachedAntigravityVersion(), "4.4.0");
 });
