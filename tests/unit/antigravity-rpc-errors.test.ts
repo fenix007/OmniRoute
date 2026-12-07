@@ -220,3 +220,61 @@ test("isForbiddenRetryableWithoutProject skips retry on typed 403 TOS_VIOLATION 
     false
   );
 });
+
+test("typed 403 contact-support TOS violation reasons classify as ACCOUNT_DEACTIVATED and block project retry", async () => {
+  const withProject = { "x-goog-user-project": "proj-123" };
+  const contactSupportReasons = [
+    "TOS_VIOLATION_CONTACT_SUPPORT",
+    "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
+    " tos_violation_contact_support ",
+    " workspace_tos_violation_contact_support ",
+  ];
+
+  for (const reason of contactSupportReasons) {
+    const body = {
+      error: {
+        code: 403,
+        status: "PERMISSION_DENIED",
+        message: "Access denied",
+        details: [
+          {
+            "@type": ERROR_INFO_TYPE,
+            reason,
+            domain: "cloudcode-pa.googleapis.com",
+            metadata: { appeal_url: "https://example.test/support-appeal" },
+          },
+        ],
+      },
+    };
+
+    assert.equal(hasTypedGoogleRpcTosViolation(403, body), true, reason);
+    assert.equal(
+      classifyProviderError(403, body, "antigravity"),
+      PROVIDER_ERROR_TYPES.ACCOUNT_DEACTIVATED,
+      `antigravity: ${reason}`
+    );
+    assert.equal(
+      classifyProviderError(403, body, "agy"),
+      PROVIDER_ERROR_TYPES.ACCOUNT_DEACTIVATED,
+      `agy: ${reason}`
+    );
+    assert.equal(
+      await isForbiddenRetryableWithoutProject(
+        new Response(JSON.stringify(body), { status: 403 }),
+        withProject
+      ),
+      false,
+      `no project retry: ${reason}`
+    );
+    assert.equal(hasTypedGoogleRpcTosViolation(429, body), false, `non-403: ${reason}`);
+  }
+
+  // Untyped legacy contact-support reason must not trigger quarantine
+  const untyped = {
+    error: {
+      code: 403,
+      details: [{ reason: "TOS_VIOLATION_CONTACT_SUPPORT" }],
+    },
+  };
+  assert.equal(hasTypedGoogleRpcTosViolation(403, untyped), false);
+});

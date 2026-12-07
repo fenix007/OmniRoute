@@ -4,6 +4,12 @@ const GOOGLE_RPC_ERROR_INFO_TYPE = "type.googleapis.com/google.rpc.ErrorInfo";
 const GOOGLE_RPC_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
 const MIN_BURST_BACKOFF_MS = 2_000;
 
+const TOS_VIOLATION_REASONS = new Set([
+  "TOS_VIOLATION",
+  "TOS_VIOLATION_CONTACT_SUPPORT",
+  "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
+]);
+
 const DURATION_UNIT_MS: Record<string, number> = {
   ms: 1,
   s: 1_000,
@@ -50,16 +56,17 @@ export function collectGoogleRpcDetails(payload: unknown): JsonRecord[] {
 }
 
 /**
- * Status-aware HTTP 403 TOS_VIOLATION detector (adapted from CLIProxyAPI 5cbb1255c5).
- * Only typed `google.rpc.ErrorInfo` details on HTTP 403 qualify; untyped legacy
- * details and non-403 statuses return false so they cannot quarantine credentials.
+ * Status-aware HTTP 403 TOS_VIOLATION detector (adapted from CLIProxyAPI
+ * 5cbb1255c5 and 720de54a1f). Only typed `google.rpc.ErrorInfo` details on
+ * HTTP 403 qualify; untyped legacy details and non-403 statuses return false
+ * so they cannot quarantine credentials.
  */
 export function hasTypedGoogleRpcTosViolation(statusCode: number, payload: unknown): boolean {
   if (statusCode !== 403) return false;
   for (const detail of collectGoogleRpcDetails(payload)) {
     const detailType = typeof detail["@type"] === "string" ? detail["@type"].trim() : "";
-    const reason = typeof detail.reason === "string" ? detail.reason.trim() : "";
-    if (detailType === GOOGLE_RPC_ERROR_INFO_TYPE && reason === "TOS_VIOLATION") {
+    const reason = typeof detail.reason === "string" ? detail.reason.trim().toUpperCase() : "";
+    if (detailType === GOOGLE_RPC_ERROR_INFO_TYPE && TOS_VIOLATION_REASONS.has(reason)) {
       return true;
     }
   }

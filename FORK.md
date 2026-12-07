@@ -1892,3 +1892,16 @@ headers and overrides, and the provider translation snapshots.
   Regression coverage: `tests/unit/base-executor-429-retry-releases-body.test.ts`
   (reproduced red before the fix, green after; also verifies `skipUpstreamRetry`
   preserves the returned 429 body and cancel rejections are swallowed cleanly).
+
+## Antigravity contact-support TOS_VIOLATION detection — 2026-12-07
+
+- **Adapt behavior** from [CLIProxyAPI `720de54a1f`](https://github.com/router-for-me/CLIProxyAPI/commit/720de54a1f26acd9dc50b08ae7132ba5ba2fbc80)
+  (MERGED on `main` December 4): extend `hasTypedGoogleRpcTosViolation` in
+  `open-sse/services/antigravityRpcErrors.ts` to recognize
+  `TOS_VIOLATION_CONTACT_SUPPORT` and `WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT`
+  (case-insensitive, trimmed) alongside `TOS_VIOLATION` on typed HTTP 403
+  `google.rpc.ErrorInfo` envelopes. Both `antigravity` and `agy` now classify
+  contact-support TOS bans as `ACCOUNT_DEACTIVATED` and skip `x-goog-user-project`
+  retries while keeping untyped legacy details and non-403 statuses non-quarantining.
+  Regression coverage: `tests/unit/antigravity-rpc-errors.test.ts` (reproduced
+  red before the fix, green after).
