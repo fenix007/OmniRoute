@@ -47,9 +47,9 @@ test("Claude CLI pin clears Anthropic's Fable 5.2 / Opus 5.5 model gate (>= 2.1.
   );
 });
 
-test("Claude CLI is pinned to the captured 2.1.335 release and stainless SDK in lockstep", () => {
-  assert.equal(id.CLAUDE_CODE_VERSION, "2.1.335");
-  assert.equal(id.CLAUDE_CODE_STAINLESS_VERSION, "0.112.1");
+test("Claude CLI is pinned to the captured 2.1.337 release and stainless SDK in lockstep", () => {
+  assert.equal(id.CLAUDE_CODE_VERSION, "2.1.337");
+  assert.equal(id.CLAUDE_CODE_STAINLESS_VERSION, "0.128.0");
   assert.equal(hdr.CLAUDE_CLI_STAINLESS_PACKAGE_VERSION, id.CLAUDE_CODE_STAINLESS_VERSION);
   assert.equal(
     compat.CLAUDE_CODE_COMPATIBLE_STAINLESS_PACKAGE_VERSION,
@@ -57,10 +57,10 @@ test("Claude CLI is pinned to the captured 2.1.335 release and stainless SDK in 
   );
 });
 
-test("Codex client is pinned to the captured 0.173.0 release", () => {
-  assert.equal(codexCfg.getCodexClientVersion(), "0.173.0");
-  assert.equal(codexCfg.getCodexUserAgent(), "codex-cli/0.173.0 (Windows 10.0.26200; x64)");
-  assert.equal(codexCfg.getCodexDefaultHeaders().Version, "0.173.0");
+test("Codex client is pinned to the captured 0.174.0 release", () => {
+  assert.equal(codexCfg.getCodexClientVersion(), "0.174.0");
+  assert.equal(codexCfg.getCodexUserAgent(), "codex-cli/0.174.0 (Windows 10.0.26200; x64)");
+  assert.equal(codexCfg.getCodexDefaultHeaders().Version, "0.174.0");
 });
 
 test("Codex CLI preset and optional Docker CLI stay aligned with the wire version", () => {

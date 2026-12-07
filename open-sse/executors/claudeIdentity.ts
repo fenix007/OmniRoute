@@ -12,9 +12,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 // ---------- Versions ------------------------------------------------------
 
-export const CLAUDE_CODE_VERSION = "2.1.335";
+export const CLAUDE_CODE_VERSION = "2.1.337";
 /** Bundled @anthropic-ai/sdk version for the pinned CLI release. */
-export const CLAUDE_CODE_STAINLESS_VERSION = "0.112.1";
+export const CLAUDE_CODE_STAINLESS_VERSION = "0.128.0";
 
 // ---------- Stainless OS / Arch / Runtime --------------------------------
 

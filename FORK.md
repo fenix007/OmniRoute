@@ -1849,3 +1849,32 @@ and no new dependencies, allowlist edits, or threshold relaxations:
   plus `.env.example`, `docs/reference/ENVIRONMENT.md`,
   `tests/snapshots/provider/translate-path.json`, and
   `tests/unit/kiro-client-identity.test.ts`.
+
+## CLI and IDE identity alignment — 2026-12-07
+
+- **Codex CLI** `0.173.0` → `0.174.0`, verified against npm `latest` and the
+  [official release](https://github.com/openai/codex/releases/tag/rust-v0.174.0).
+  Align the HTTP and WebSocket identity, model discovery, the compatible-provider
+  preset, and the optional Docker CLI stage.
+- **Claude Code** `2.1.335` → `2.1.337`, verified against
+  [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/2.1.337),
+  with bundled Stainless SDK `0.112.1` → `0.128.0` (verified in
+  [OmniRoute #22256](https://github.com/cheaper-inference/OmniRoute/pull/22256)
+  at head `9ace62539e5a2fbd86f57c2ab0c90682208c195e` and CLIProxyAPI
+  `internal/runtime/executor/helps/claude_device_profile.go` at `b2e9927fc1`).
+  Keep the frozen static identity for Claude CLI and compatible routes in sync.
+  The version-cache change in
+  [OmniRoute #22001](https://github.com/cheaper-inference/OmniRoute/pull/22001)
+  (open at `6881107c52e14898d08136c1b1f1bac1bd042496` on December 7) targets
+  a newer upstream module.
+- **Kiro IDE** `1.6.32` → `1.6.42` from the
+  [official IDE changelog](https://kiro.dev/changelog/ide/). Keep the shared
+  CodeWhisperer stream, model discovery, and usage headers current for the
+  AWS version gate. [OmniRoute #19626](https://github.com/cheaper-inference/OmniRoute/pull/19626)
+  (open at `716472d57f0af8891bb3113688e8f87eb591c2cf` on December 7) also changes
+  account profile handling and model discovery. This update uses the fork's
+  existing identity helper and requires no account-state changes.
+
+Offline regression coverage checks the pinned values, Codex HTTP/WebSocket and
+discovery headers, Claude lockstep and preset headers, Kiro streaming/model/usage
+headers and overrides, and the provider translation snapshots.
