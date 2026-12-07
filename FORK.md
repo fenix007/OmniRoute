@@ -1878,3 +1878,17 @@ and no new dependencies, allowlist edits, or threshold relaxations:
 Offline regression coverage checks the pinned values, Codex HTTP/WebSocket and
 discovery headers, Claude lockstep and preset headers, Kiro streaming/model/usage
 headers and overrides, and the provider translation snapshots.
+
+## Executor 429 retry body cleanup — 2026-12-07
+
+- **Adapt** [OmniRoute #22200](https://github.com/cheaper-inference/OmniRoute/pull/22200)
+  (MERGED December 6 as `3e252de21a19dbcbee2eed4ea84a1d145a3857a9`, head
+  `daeba012d5f1471ab4e908c6f54737bd0cb3bba0`).
+  In `open-sse/executors/base.ts`, cancel the discarded HTTP 429 `response.body`
+  (`void response.body?.cancel().catch(() => undefined)`) before sleeping for
+  an intra-URL retry so unconsumed streams do not hold sockets open until GC.
+  Adapted onto frozen `v3.8.48`'s fixed-delay retry loop without importing
+  upstream's newer `waitForRetry` / `Retry-After` loop changes.
+  Regression coverage: `tests/unit/base-executor-429-retry-releases-body.test.ts`
+  (reproduced red before the fix, green after; also verifies `skipUpstreamRetry`
+  preserves the returned 429 body and cancel rejections are swallowed cleanly).
