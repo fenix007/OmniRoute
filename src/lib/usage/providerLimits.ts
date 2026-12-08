@@ -224,7 +224,11 @@ function skippedQuotaUsage(connection: ProviderConnectionLike): JsonRecord {
 
 export async function refreshAndUpdateCredentials(
   connection: ProviderConnectionLike,
-  opts: { allowRotatingRefresh?: boolean; force?: boolean } = {}
+  opts: {
+    allowRotatingRefresh?: boolean;
+    force?: boolean;
+    refreshReason?: "proactive_expiry" | "unauthorized_recovery";
+  } = {}
 ) {
   if (
     isQuotaRefreshBlocked(connection) ||
@@ -241,7 +245,10 @@ export async function refreshAndUpdateCredentials(
     return { connection, refreshed: false };
   }
   const executor = await getExecutor(connection.provider);
-  const credentials = quotaRefreshCredentials(connection);
+  const credentials = quotaRefreshCredentials(
+    connection,
+    opts.refreshReason ?? (opts.force ? "unauthorized_recovery" : "proactive_expiry")
+  );
 
   // `force` is used ONLY on the reactive 401 recovery path (a usage fetch came
   // back unauthorized) — it bypasses the proactive `needsRefresh` heuristic so
@@ -292,7 +299,13 @@ export async function refreshAndUpdateCredentials(
   }
 
   if (isUnrecoverableRefreshError(refreshResult)) {
-    return handleRejectedQuotaRefresh(connection);
+    return handleRejectedQuotaRefresh(connection, {
+      forceUnauthorized: opts.force === true,
+      errorCode:
+        typeof (refreshResult as { code?: unknown })?.code === "string"
+          ? ((refreshResult as { code: string }).code)
+          : undefined,
+    });
   }
 
   if (!refreshResult) {
@@ -669,13 +682,12 @@ async function fetchLiveProviderLimitsWithOptions(
 
       let usageData = await fetchSanitizedProviderUsage(conn, options);
 
-      // Reactive 401 recovery (on-demand/force path only): an unauthorized usage
-      // response means the access token is actually dead. Force ONE serialized
-      // re-mint and retry once. This recovers imported accounts (expiresAt=null,
-      // where the proactive needsRefresh heuristic never fires) without ever
-      // refreshing proactively from the bulk path.
+      // Reactive 401 recovery: an unauthorized usage response means the access
+      // token is actually dead. Force ONE serialized unauthorized_recovery
+      // re-mint and retry once. Proactive refreshes stay disabled for bulk
+      // rotating providers above, so healthy tokens are never touched.
       if (
-        options.allowRotatingRefresh &&
+        (options.allowRotatingRefresh || conn.provider === "codex") &&
         !wasRefreshed &&
         !result.reauthRequired &&
         isUsageAuthError(usageData?.message)
@@ -683,6 +695,7 @@ async function fetchLiveProviderLimitsWithOptions(
         const forced = await refreshAndUpdateCredentials(conn, {
           allowRotatingRefresh: true,
           force: true,
+          refreshReason: "unauthorized_recovery",
         });
         if (forced.refreshed) {
           conn = forced.connection;

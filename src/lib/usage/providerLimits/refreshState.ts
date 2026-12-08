@@ -35,10 +35,14 @@ export function quotaRefreshSnapshotChanged(
   );
 }
 
-export function quotaRefreshCredentials(connection: ProviderConnectionLike) {
+export function quotaRefreshCredentials(
+  connection: ProviderConnectionLike,
+  refreshReason?: "proactive_expiry" | "unauthorized_recovery"
+) {
   return {
     connectionId: connection.id,
     refreshSource: "quota" as const,
+    ...(refreshReason ? { refreshReason } : {}),
     accessToken: connection.accessToken,
     refreshToken: connection.refreshToken,
     expiresAt: connection.tokenExpiresAt || connection.expiresAt || null,
@@ -48,7 +52,10 @@ export function quotaRefreshCredentials(connection: ProviderConnectionLike) {
   };
 }
 
-export async function handleRejectedQuotaRefresh(connection: ProviderConnectionLike) {
+export async function handleRejectedQuotaRefresh(
+  connection: ProviderConnectionLike,
+  opts: { forceUnauthorized?: boolean; errorCode?: string } = {}
+) {
   // A refresh can overlap re-authentication or another writer. Never mark its newer
   // credentials invalid because the older snapshot was rejected upstream.
   const latest = (await getProviderConnectionById(
@@ -60,13 +67,23 @@ export async function handleRejectedQuotaRefresh(connection: ProviderConnectionL
   }
   const current = latest || connection;
   const expiry = Date.parse(current.tokenExpiresAt || current.expiresAt || "");
+  // If we refreshed reactively AFTER /wham/usage returned 401, we already know
+  // the current access token is rejected upstream regardless of its nominal TTL.
   const accessTokenStillValid =
-    Boolean(current.accessToken) && Number.isFinite(expiry) && expiry > Date.now();
+    !opts.forceUnauthorized &&
+    Boolean(current.accessToken) &&
+    Number.isFinite(expiry) &&
+    expiry > Date.now();
+  const errorCode =
+    typeof opts.errorCode === "string" && opts.errorCode.trim().length > 0
+      ? opts.errorCode.trim()
+      : "unrecoverable_refresh_error";
   if (latest?.updatedAt) {
     const applied = markConnectionRefreshRejectedIfUnchanged(
       connection.id,
       latest.updatedAt,
-      accessTokenStillValid
+      accessTokenStillValid,
+      errorCode
     );
     if (!applied) {
       return {
@@ -78,13 +95,13 @@ export async function handleRejectedQuotaRefresh(connection: ProviderConnectionL
   }
   if (accessTokenStillValid) {
     return {
-      connection: { ...current, lastErrorType: "unrecoverable_refresh_error" },
+      connection: { ...current, lastErrorType: "unrecoverable_refresh_error", errorCode },
       refreshed: false,
       reauthRequired: true,
     };
   }
   throw withStatus(
-    new Error("Refresh credential rejected. Please re-authenticate this account."),
+    new Error(`Refresh credential rejected (${errorCode}). Please re-authenticate this account.`),
     401
   );
 }
@@ -99,23 +116,39 @@ export function quotaCredentialUpdate(
 
   if (refreshResult.accessToken) {
     updateData.accessToken = refreshResult.accessToken;
+    updateData.testStatus = "active";
+    updateData.lastError = null;
+    updateData.lastErrorAt = null;
+    updateData.lastErrorType = null;
+    updateData.lastErrorSource = null;
+    updateData.errorCode = null;
   }
   if (refreshResult.refreshToken) {
     updateData.refreshToken = refreshResult.refreshToken;
   }
-  if (refreshResult.expiresIn) {
+  if (refreshResult.expiresAt) {
+    updateData.expiresAt = refreshResult.expiresAt;
+    updateData.tokenExpiresAt = refreshResult.expiresAt;
+  } else if (refreshResult.expiresIn) {
     const expiresAt = new Date(Date.now() + refreshResult.expiresIn * 1000).toISOString();
     updateData.expiresAt = expiresAt;
     updateData.tokenExpiresAt = expiresAt;
-  } else if (refreshResult.expiresAt) {
-    updateData.expiresAt = refreshResult.expiresAt;
-    updateData.tokenExpiresAt = refreshResult.expiresAt;
   }
-  if (refreshResult.copilotToken || refreshResult.copilotTokenExpiresAt) {
+  if (
+    refreshResult.copilotToken ||
+    refreshResult.copilotTokenExpiresAt ||
+    refreshResult.providerSpecificDataPatch
+  ) {
     updateData.providerSpecificData = {
       ...(connection.providerSpecificData || {}),
-      copilotToken: refreshResult.copilotToken,
-      copilotTokenExpiresAt: refreshResult.copilotTokenExpiresAt,
+      ...(refreshResult.providerSpecificDataPatch &&
+      typeof refreshResult.providerSpecificDataPatch === "object"
+        ? (refreshResult.providerSpecificDataPatch as JsonRecord)
+        : {}),
+      ...(refreshResult.copilotToken ? { copilotToken: refreshResult.copilotToken } : {}),
+      ...(refreshResult.copilotTokenExpiresAt
+        ? { copilotTokenExpiresAt: refreshResult.copilotTokenExpiresAt }
+        : {}),
     };
   }
 

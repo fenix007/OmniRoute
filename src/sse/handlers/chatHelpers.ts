@@ -462,12 +462,18 @@ export async function executeChatWithBreaker({
                 expiresIn: newCreds.expiresIn,
                 expiresAt: newCreds.expiresAt,
                 providerSpecificData: newCreds.providerSpecificData,
+                providerSpecificDataPatch: newCreds.providerSpecificDataPatch,
                 // Cookie/session providers (chatgpt-web) rotate the stored
                 // apiKey blob mid-request — forward it so the DB credential
                 // doesn't go stale after Set-Cookie rotation.
                 apiKey: newCreds.apiKey,
                 testStatus: newCreds.testStatus ?? "active",
                 isActive: newCreds.isActive,
+                errorCode: newCreds.errorCode,
+                lastError: newCreds.lastError,
+                lastErrorAt: newCreds.lastErrorAt,
+                lastErrorType: newCreds.lastErrorType,
+                lastErrorSource: newCreds.lastErrorSource,
               });
             },
             onRequestSuccess: async () => {

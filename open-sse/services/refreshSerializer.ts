@@ -18,6 +18,8 @@
  * serialized — their refresh_tokens are permanent and there is no cascade.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 // Providers mapped to the same string share one serialized lane. Codex and the
 // raw `openai` provider use the same Auth0 backend, so they MUST share a lane.
 const ROTATION_LOCK_GROUP: Record<string, string> = {
@@ -55,6 +57,10 @@ export function getRefreshSpacingMs(): number {
 
 // Tail promise per group — each new refresh chains after the previous one.
 const groupTail = new Map<string, Promise<void>>();
+// Track rotation groups already held by the current async execution context so
+// nested callers (e.g. providerLimits.ts -> executor.refreshCredentials ->
+// getAccessToken) are reentrant instead of deadlocking the entire group lane.
+const activeRefreshGroups = new AsyncLocalStorage<Set<string>>();
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -72,6 +78,11 @@ export async function serializeRefresh<T>(provider: string, fn: () => Promise<T>
   const group = rotationGroupFor(provider);
   if (!group) return fn();
 
+  const heldGroups = activeRefreshGroups.getStore();
+  if (heldGroups?.has(group)) {
+    return fn();
+  }
+
   const prevTail = groupTail.get(group) ?? Promise.resolve();
   let releaseMine!: () => void;
   const mine = new Promise<void>((resolve) => {
@@ -84,8 +95,10 @@ export async function serializeRefresh<T>(provider: string, fn: () => Promise<T>
   // releases the lane, so the queue keeps flowing even after a failed refresh.
   await prevTail.catch(() => {});
 
+  const nextHeldGroups = new Set(heldGroups);
+  nextHeldGroups.add(group);
   try {
-    return await fn();
+    return await activeRefreshGroups.run(nextHeldGroups, fn);
   } finally {
     // Only pay the settle gap when a sibling is already queued behind us — a
     // lone refresh has nobody to collide with, so it must be released

@@ -130,10 +130,10 @@ test("checkAndRefreshToken reuses the stored Codex refresh_token, persists the n
       // (a) REUSE assertion: the refresh request must present the refresh_token
       // that was actually stored on the connection — not a re-run of the full
       // authorization_code flow, and not a stale/blank token.
-      const params = new URLSearchParams(body);
-      assert.equal(params.get("grant_type"), "refresh_token");
+      const payload = JSON.parse(body) as Record<string, unknown>;
+      assert.equal(payload.grant_type, "refresh_token");
       assert.equal(
-        params.get("refresh_token"),
+        payload.refresh_token,
         "codex-stored-refresh-token",
         "must reuse the connection's stored refresh_token"
       );

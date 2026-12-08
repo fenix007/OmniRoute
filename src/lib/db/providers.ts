@@ -610,26 +610,37 @@ export async function updateProviderConnection(id: string, data: JsonRecord) {
 export function markConnectionRefreshRejectedIfUnchanged(
   id: string,
   expectedUpdatedAt: string,
-  accessTokenStillValid: boolean
+  accessTokenStillValid: boolean,
+  errorCode = "unrecoverable_refresh_error"
 ): boolean {
   const db = getDbInstance() as unknown as DbLike;
   const now = new Date().toISOString();
+  const normalizedCode =
+    typeof errorCode === "string" && errorCode.trim().length > 0
+      ? errorCode.trim()
+      : "unrecoverable_refresh_error";
+  const lastError =
+    normalizedCode === "unrecoverable_refresh_error"
+      ? "Refresh credential rejected. Please re-authenticate this account."
+      : `Refresh credential rejected (${normalizedCode}). Please re-authenticate this account.`;
   const result = db
     .prepare(
       `
     UPDATE provider_connections SET
       test_status = CASE WHEN ? THEN test_status ELSE 'expired' END,
       is_active = CASE WHEN ? THEN is_active ELSE 0 END,
-      last_error = 'Refresh credential rejected. Please re-authenticate this account.',
+      last_error = ?,
       last_error_at = ?, last_error_type = 'unrecoverable_refresh_error',
-      last_error_source = 'oauth', error_code = 'unrecoverable_refresh_error', updated_at = ?
+      last_error_source = 'oauth', error_code = ?, updated_at = ?
     WHERE id = ? AND updated_at = ?
   `
     )
     .run(
       Number(accessTokenStillValid),
       Number(accessTokenStillValid),
+      lastError,
       now,
+      normalizedCode,
       now,
       id,
       expectedUpdatedAt

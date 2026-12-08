@@ -1905,3 +1905,12 @@ headers and overrides, and the provider translation snapshots.
   retries while keeping untyped legacy details and non-403 statuses non-quarantining.
   Regression coverage: `tests/unit/antigravity-rpc-errors.test.ts` (reproduced
   red before the fix, green after).
+
+## Codex OAuth refresh recovery and probe alignment — 2026-12-08
+
+- Align `refreshCodexToken` (`open-sse/services/tokenRefresh.ts`) with the Codex AuthAPI / `bb-plugin-airouter-pool` contract: `application/json` body with `refresh_reason` (`proactive_expiry` | `unauthorized_recovery`), 45s timeout, JWT `exp` decoding for `expiresAt`, preservation of prior `refresh_token`, and a SHA-256 fingerprint cache for Auth0-rejected refresh tokens (`invalid_grant`, `refresh_token_invalidated`, `refresh_token_reused`, `refresh_token_expired`, `token_expired`, `invalid_token`, `revoked`, or HTTP 401) so dead tokens are never replayed.
+- Make `serializeRefresh` (`open-sse/services/refreshSerializer.ts`) reentrant via `AsyncLocalStorage` so nested callers (`providerLimits.ts` → `executor.refreshCredentials` → `getAccessToken`) cannot deadlock the rotation-group lane.
+- On Codex `401` invalidated-token responses (`open-sse/handlers/chatCore.ts`, `open-sse/handlers/chatCore/codexAuthFailure.ts`), fail over the live request immediately and run one deduplicated background `unauthorized_recovery` refresh, persisting the exact Auth0 `errorCode` (`refresh_token_invalidated`, `invalid_grant`, etc.) only on confirmed unrecoverable rejection.
+- Allow reactive `unauthorized_recovery` refresh on Codex `/wham/usage` `401` during scheduled/bulk quota sync (`src/lib/usage/providerLimits.ts`, `src/lib/usage/providerLimits/refreshState.ts`, `src/lib/db/providers.ts`) while keeping proactive refresh disabled for rotating providers.
+- Allow `tokenHealthCheck` (`src/lib/tokenHealthCheck.ts`, `src/lib/tokenHealthCheckExpired.ts`) to probe inactive system-expired connections that are not confirmed dead (`lastErrorType !== "unrecoverable_refresh_error"`) and restore `isActive: true` when the probe succeeds; align `oauthTestConfig.ts` Codex probe headers with `codex_cli_rs/0.174.0` and `chatgpt-account-id`.
+- Regression coverage: `tests/unit/codex-oauth-refresh-recovery.test.ts` and updated `tests/unit/codex-oauth-refresh-persist-6352.test.ts`.

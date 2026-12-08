@@ -95,6 +95,7 @@ export async function probeExpiredConnection(
     const clearedProviderData = clearRefreshCircuit(latest.providerSpecificData);
     await updateProviderConnection(conn.id, {
       testStatus: "active",
+      isActive: true,
       lastHealthCheckAt: now,
       lastError: null,
       lastErrorAt: null,

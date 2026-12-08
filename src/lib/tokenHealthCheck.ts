@@ -312,6 +312,20 @@ async function sweep() {
   }
 }
 
+function isProbeableInactiveExpiredConnection(conn: any): boolean {
+  if (!conn || conn.isActive !== false || conn.testStatus !== "expired") return false;
+  if (!conn.refreshToken || typeof conn.refreshToken !== "string") return false;
+  // Confirmed Auth0 refresh rejection or missing refresh token requires browser
+  // re-authentication — never probe in a loop.
+  if (
+    conn.lastErrorType === "unrecoverable_refresh_error" ||
+    conn.lastErrorType === "no_refresh_token"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Check a single connection and refresh if due.
  */
@@ -331,7 +345,8 @@ export async function checkConnection(conn) {
   // Determine interval (0 = disabled)
   const intervalMin = conn.healthCheckInterval ?? DEFAULT_HEALTH_CHECK_INTERVAL_MIN;
   if (intervalMin <= 0) return;
-  if (!conn.isActive) return;
+  const probeableInactiveExpired = isProbeableInactiveExpiredConnection(conn);
+  if (!conn.isActive && !probeableInactiveExpired) return;
   if (!conn.refreshToken || typeof conn.refreshToken !== "string") {
     if (isGitHubAccessTokenOnlyConnection(conn)) {
       const now = new Date().toISOString();
@@ -466,6 +481,7 @@ export async function checkConnection(conn) {
       );
       return;
     }
+    if (!conn.isActive) return;
     if (retryCount >= EXPIRED_RETRY_MAX) return;
 
     log(
@@ -655,18 +671,23 @@ export async function checkConnection(conn) {
 
     const accessTokenStillValid = getEffectiveTokenExpiryMs(currentConnection || conn) > Date.now();
 
+    const exactErrorCode =
+      typeof result?.code === "string" && result.code.trim().length > 0
+        ? result.code.trim()
+        : result.error;
+
     if (accessTokenStillValid) {
       await updateProviderConnection(conn.id, {
         lastHealthCheckAt: now,
         testStatus: "active",
-        lastError: `Health check refresh failed (${result.error}). Re-authenticate before the current access token expires.`,
+        lastError: `Health check refresh failed (${exactErrorCode}). Re-authenticate before the current access token expires.`,
         lastErrorAt: now,
         lastErrorType: result.error,
         lastErrorSource: "oauth",
-        errorCode: result.error,
+        errorCode: exactErrorCode,
       });
       logWarn(
-        `${LOG_PREFIX} ! ${conn.provider}/${getConnectionLogLabel(conn)} refresh token is invalid (${result.error}), but the current access token is still valid; keeping connection active`
+        `${LOG_PREFIX} ! ${conn.provider}/${getConnectionLogLabel(conn)} refresh token is invalid (${exactErrorCode}), but the current access token is still valid; keeping connection active`
       );
       return;
     }
@@ -675,12 +696,12 @@ export async function checkConnection(conn) {
       lastHealthCheckAt: now,
       testStatus: "expired",
       lastError: isRotatingProvider
-        ? `Refresh token consumed (${result.error}). Please re-authenticate this account.`
-        : `Refresh token rejected (${result.error}). Please re-authenticate this account.`,
+        ? `Refresh token consumed (${exactErrorCode}). Please re-authenticate this account.`
+        : `Refresh token rejected (${exactErrorCode}). Please re-authenticate this account.`,
       lastErrorAt: now,
       lastErrorType: result.error,
       lastErrorSource: "oauth",
-      errorCode: result.error,
+      errorCode: exactErrorCode,
       isActive: false,
       // Only rotating-token providers (Codex/OpenAI/etc.) have single-use refresh
       // tokens that are genuinely consumed and worthless after a failed refresh, so

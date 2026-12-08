@@ -142,14 +142,17 @@ export async function updateProviderCredentials(connectionId: string, newCredent
     if (newCredentials.refreshToken) {
       updates.refreshToken = newCredentials.refreshToken;
     }
-    if (newCredentials.expiresIn) {
+    if (newCredentials.expiresAt) {
+      updates.expiresAt = newCredentials.expiresAt;
+      updates.tokenExpiresAt = newCredentials.expiresAt;
+      if (newCredentials.expiresIn) {
+        updates.expiresIn = newCredentials.expiresIn;
+      }
+    } else if (newCredentials.expiresIn) {
       const expiresAt = new Date(Date.now() + newCredentials.expiresIn * 1000).toISOString();
       updates.expiresAt = expiresAt;
       updates.tokenExpiresAt = expiresAt;
       updates.expiresIn = newCredentials.expiresIn;
-    } else if (newCredentials.expiresAt) {
-      updates.expiresAt = newCredentials.expiresAt;
-      updates.tokenExpiresAt = newCredentials.expiresAt;
     }
     if (newCredentials.providerSpecificData) {
       updates.providerSpecificData = newCredentials.providerSpecificData;
@@ -179,6 +182,21 @@ export async function updateProviderCredentials(connectionId: string, newCredent
     }
     if (newCredentials.isActive !== undefined) {
       updates.isActive = newCredentials.isActive;
+    }
+    if (newCredentials.errorCode !== undefined) {
+      updates.errorCode = newCredentials.errorCode;
+    }
+    if (newCredentials.lastError !== undefined) {
+      updates.lastError = newCredentials.lastError;
+    }
+    if (newCredentials.lastErrorAt !== undefined) {
+      updates.lastErrorAt = newCredentials.lastErrorAt;
+    }
+    if (newCredentials.lastErrorType !== undefined) {
+      updates.lastErrorType = newCredentials.lastErrorType;
+    }
+    if (newCredentials.lastErrorSource !== undefined) {
+      updates.lastErrorSource = newCredentials.lastErrorSource;
     }
 
     const result = await updateProviderConnection(connectionId, updates);

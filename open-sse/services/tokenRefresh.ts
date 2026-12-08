@@ -962,19 +962,104 @@ export async function refreshQwenToken(refreshToken, log, proxyConfig: unknown =
   return null;
 }
 
+const CODEX_REFRESH_TIMEOUT_MS = 45_000;
+const CODEX_REJECTED_REFRESH_TTL_MS = 24 * 60 * 60 * 1000;
+const CODEX_REJECTED_REFRESH_MAX = 500;
+const rejectedCodexRefreshTokens = new Map<
+  string,
+  { until: number; result: { error: string; code: string } }
+>();
+
+const CODEX_UNRECOVERABLE_ERROR_CODES = new Set([
+  "refresh_token_reused",
+  "refresh_token_invalidated",
+  "refresh_token_expired",
+  "invalid_grant",
+  "token_expired",
+  "invalid_token",
+  "revoked",
+]);
+
+export function _clearRejectedCodexRefreshTokens(): void {
+  rejectedCodexRefreshTokens.clear();
+}
+
+function hashCodexRefreshToken(refreshToken: string): string {
+  return createHash("sha256").update(refreshToken).digest("hex");
+}
+
+function extractJwtExpiresAtIso(token: unknown): string | null {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const exp = payload?.exp;
+    if (typeof exp === "number" && Number.isFinite(exp) && exp > 0) {
+      return new Date(exp * 1000).toISOString();
+    }
+  } catch {
+    // Non-JWT or malformed payload — fall back to expires_in.
+  }
+  return null;
+}
+
 /**
  * Specialized refresh for Codex (OpenAI) OAuth tokens.
  * OpenAI uses rotating (one-time-use) refresh tokens.
  * Returns { error: 'unrecoverable_refresh_error', code } when the token has already been
  * consumed or is invalid, so callers can stop retrying and request re-authentication.
  */
-export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown = null) {
+export async function refreshCodexToken(
+  refreshToken,
+  log,
+  proxyConfig: unknown = null,
+  options: { refreshReason?: "proactive_expiry" | "unauthorized_recovery" } = {}
+) {
+  const tokenHash =
+    typeof refreshToken === "string" && refreshToken.length > 0
+      ? hashCodexRefreshToken(refreshToken)
+      : null;
+  const now = Date.now();
+  for (const [hash, cached] of rejectedCodexRefreshTokens) {
+    if (cached.until <= now) rejectedCodexRefreshTokens.delete(hash);
+  }
+  const previouslyRejected = tokenHash ? rejectedCodexRefreshTokens.get(tokenHash) : null;
+  if (previouslyRejected) {
+    log?.warn?.(
+      "TOKEN_REFRESH",
+      "Codex refresh token was previously rejected by Auth0; skipping replay.",
+      { errorCode: previouslyRejected.result.code }
+    );
+    return previouslyRejected.result;
+  }
+
+  const refreshReason =
+    options?.refreshReason === "unauthorized_recovery"
+      ? "unauthorized_recovery"
+      : "proactive_expiry";
+
+  const rememberRejected = (code: string) => {
+    const result = { error: "unrecoverable_refresh_error", code };
+    if (tokenHash) {
+      if (rejectedCodexRefreshTokens.size >= CODEX_REJECTED_REFRESH_MAX) {
+        const oldestKey = rejectedCodexRefreshTokens.keys().next().value;
+        if (oldestKey !== undefined) rejectedCodexRefreshTokens.delete(oldestKey);
+      }
+      rejectedCodexRefreshTokens.set(tokenHash, {
+        until: Date.now() + CODEX_REJECTED_REFRESH_TTL_MS,
+        result,
+      });
+    }
+    return result;
+  };
+
   try {
     const response = await runWithProxyContext(proxyConfig, () =>
       fetch(OAUTH_ENDPOINTS.openai.token, {
         method: "POST",
         headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Type": "application/json",
           Accept: "application/json",
         },
         // Body intentionally omits `scope`. RFC 6749 §6 makes scope optional on a
@@ -982,36 +1067,38 @@ export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown 
         // absent). Including `scope` causes Auth0 (which OpenAI Codex OAuth is
         // built on) to treat the request as a re-scope, which can invalidate
         // sibling refresh_token families on the same client_id. Matches the
-        // pattern used by ndycode/codex-multi-auth, the only known tool that
-        // sustains multiple Codex accounts without cross-invalidation.
-        body: buildFormParams({
+        // official Codex AuthAPI / bb-plugin-airouter-pool contract.
+        body: JSON.stringify({
+          client_id: PROVIDERS.codex.clientId,
           grant_type: "refresh_token",
           refresh_token: refreshToken,
-          client_id: PROVIDERS.codex.clientId,
+          refresh_reason: refreshReason,
         }),
+        signal: AbortSignal.timeout(CODEX_REFRESH_TIMEOUT_MS),
       })
     );
 
     if (!response.ok) {
       const errorText = await response.text();
 
-      // Detect unrecoverable "refresh_token_reused" or "invalid_grant" error from OpenAI
-      // This means the token was already consumed or has expired.
+      // Detect unrecoverable refresh errors from OpenAI/Auth0.
       // Retrying with the same token will never succeed.
-      let errorCode = null;
+      let errorCode: string | null = null;
       try {
         const parsed = JSON.parse(errorText);
         errorCode =
           parsed?.error?.code || (typeof parsed?.error === "string" ? parsed.error : null);
       } catch {
-        // not JSON, ignore
+        // not JSON, fall back to shape-agnostic extractor
+      }
+      if (!errorCode) {
+        errorCode = extractOAuthErrorCode(errorText);
       }
 
       if (
-        errorCode === "refresh_token_reused" ||
-        errorCode === "invalid_grant" ||
-        errorCode === "token_expired" ||
-        errorCode === "invalid_token"
+        (response.status === 400 || response.status === 401) &&
+        errorCode &&
+        CODEX_UNRECOVERABLE_ERROR_CODES.has(errorCode)
       ) {
         log?.error?.(
           "TOKEN_REFRESH",
@@ -1021,7 +1108,7 @@ export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown 
             errorCode,
           }
         );
-        return { error: "unrecoverable_refresh_error", code: errorCode };
+        return rememberRejected(errorCode);
       }
 
       // Defense-in-depth (port from decolua/9router#1821): any 401 from OpenAI's
@@ -1041,7 +1128,7 @@ export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown 
             errorCode: code,
           }
         );
-        return { error: "unrecoverable_refresh_error", code };
+        return rememberRejected(code);
       }
 
       log?.error?.("TOKEN_REFRESH", "Failed to refresh Codex token", {
@@ -1057,6 +1144,7 @@ export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown 
       hasNewAccessToken: !!tokens.access_token,
       hasNewRefreshToken: !!tokens.refresh_token,
       expiresIn: tokens.expires_in,
+      refreshReason,
     });
 
     // A ChatGPT subscription that changed after the account was connected only
@@ -1072,11 +1160,13 @@ export async function refreshCodexToken(refreshToken, log, proxyConfig: unknown 
           subscriptionLastCheckedAt: workspaceInfo.subscriptionLastCheckedAt,
         }
       : null;
+    const jwtExpiresAt = extractJwtExpiresAtIso(tokens.access_token);
 
     return {
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || refreshToken,
       expiresIn: tokens.expires_in,
+      ...(jwtExpiresAt ? { expiresAt: jwtExpiresAt } : {}),
       ...(refreshedPlanType
         ? {
             providerSpecificDataPatch: {
@@ -1604,7 +1694,12 @@ async function _getAccessTokenInternal(provider, credentials, log, proxyConfig: 
       return await refreshClaudeOAuthToken(credentials.refreshToken, log, proxyConfig);
 
     case "codex":
-      return await refreshCodexToken(credentials.refreshToken, log, proxyConfig);
+      return await refreshCodexToken(credentials.refreshToken, log, proxyConfig, {
+        refreshReason:
+          credentials?.refreshReason === "unauthorized_recovery"
+            ? "unauthorized_recovery"
+            : "proactive_expiry",
+      });
 
     case "qwen":
       return await refreshQwenToken(credentials.refreshToken, log, proxyConfig);
@@ -2181,7 +2276,9 @@ export async function refreshWithRetry(
     }
 
     try {
-      const result = await withTimeout(refreshFn, REFRESH_TIMEOUT_MS);
+      const attemptTimeoutMs =
+        provider === "codex" ? CODEX_REFRESH_TIMEOUT_MS : REFRESH_TIMEOUT_MS;
+      const result = await withTimeout(refreshFn, attemptTimeoutMs);
       if (isUnrecoverableRefreshError(result)) {
         log?.warn?.(
           "TOKEN_REFRESH",

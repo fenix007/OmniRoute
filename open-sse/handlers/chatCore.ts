@@ -31,7 +31,11 @@ import {
   buildCodexFailoverSelectionContext,
   markCodexScopeRateLimited,
 } from "./chatCore/codexFailover.ts";
-import { isTerminalCodexOAuthFailure } from "./chatCore/codexAuthFailure.ts";
+import {
+  buildUnrecoverableRefreshCredentialsUpdate,
+  isTerminalCodexOAuthFailure,
+  scheduleCodexBackgroundUnauthorizedRecovery,
+} from "./chatCore/codexAuthFailure.ts";
 import { isCodexOriginatedHeaders } from "../config/codexIdentity.ts";
 import { trackDevice, extractIpFromHeaders } from "../services/deviceTracker.ts";
 import { getCombosCached } from "./chatCore/comboContextCache.ts";
@@ -3194,11 +3198,40 @@ export async function handleChatCore({
   if (isTerminalCodexOAuthError) {
     log?.warn?.(
       "TOKEN",
-      "CODEX | upstream reported an invalidated OAuth token; expiring the connection without refresh retries"
+      "CODEX | upstream reported an invalidated OAuth token; failing over live request and scheduling serialized background unauthorized_recovery refresh"
     );
-    if (onCredentialsRefreshed) {
-      await onCredentialsRefreshed({ testStatus: "expired", isActive: false });
-    }
+    const bgConnectionId =
+      typeof credentials?.connectionId === "string" && credentials.connectionId.trim()
+        ? credentials.connectionId.trim()
+        : typeof connectionId === "string" && connectionId.trim()
+          ? connectionId.trim()
+          : null;
+    const bgAttemptedRefreshToken =
+      typeof credentials?.refreshToken === "string" ? credentials.refreshToken : null;
+    const bgCasReread = bgConnectionId
+      ? async () => {
+          const latest = await getProviderConnectionById(bgConnectionId);
+          return typeof latest?.refreshToken === "string" ? latest.refreshToken : null;
+        }
+      : null;
+    void scheduleCodexBackgroundUnauthorizedRecovery({
+      connectionId: bgConnectionId,
+      credentials,
+      parsedMessage,
+      onCredentialsRefreshed,
+      wasRefreshTokenRotated,
+      getLatestRefreshToken: bgCasReread ?? undefined,
+      isUnrecoverableRefreshError,
+      log,
+      refreshCredentials: (recoveryCredentials, persistFn) =>
+        runWithCasGuard(
+          bgCasReread ? { expectedRefreshToken: bgAttemptedRefreshToken, reread: bgCasReread } : null,
+          () =>
+            runWithOnPersist(persistFn, () =>
+              executor.refreshCredentials(recoveryCredentials, log)
+            )
+        ),
+    });
   }
 
   // Track whether stream_options was present and stripped — if so, 401/403 after
@@ -3258,11 +3291,18 @@ export async function handleChatCore({
         }
       : null;
 
+    const refreshCredentialsPayload =
+      provider === "codex"
+        ? { ...credentials, refreshReason: "unauthorized_recovery" }
+        : credentials;
     const newCredentials = (await refreshWithRetry(
       () =>
         runWithCasGuard(
           casReread ? { expectedRefreshToken: attemptedRefreshToken, reread: casReread } : null,
-          () => runWithOnPersist(persistFn, () => executor.refreshCredentials(credentials, log))
+          () =>
+            runWithOnPersist(persistFn, () =>
+              executor.refreshCredentials(refreshCredentialsPayload, log)
+            )
         ),
       3,
       log,
@@ -3361,7 +3401,12 @@ export async function handleChatCore({
           }
         }
         if (!alreadyRotated) {
-          await onCredentialsRefreshed({ testStatus: "expired", isActive: false });
+          await onCredentialsRefreshed(
+            buildUnrecoverableRefreshCredentialsUpdate({
+              provider,
+              refreshResult: newCredentials,
+            })
+          );
         }
       }
     }

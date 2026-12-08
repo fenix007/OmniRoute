@@ -35,8 +35,8 @@ export const OAUTH_TEST_CONFIG: Record<string, OAuthTestConfig> = {
     authPrefix: "Bearer ",
     extraHeaders: {
       "Content-Type": "application/json",
-      originator: "codex-cli",
-      "User-Agent": "codex-cli/1.0.18 (macOS; arm64)",
+      originator: "codex_cli_rs",
+      "User-Agent": "codex_cli_rs/0.174.0",
     },
     // Minimal invalid body — triggers a fast 400 without consuming quota.
     body: JSON.stringify({ model: "gpt-5.3-codex", input: [], stream: false, store: false }),
@@ -138,12 +138,24 @@ export async function probeOAuthAccessToken(
   const url = typeof config.getUrl === "function" ? config.getUrl(connection) : config.url;
   if (!url) return null;
 
+  const headers: Record<string, string> = {
+    [config.authHeader]: `${config.authPrefix || ""}${connection.accessToken}`,
+    ...config.extraHeaders,
+  };
+  if (
+    connection.provider === "codex" &&
+    connection.providerSpecificData &&
+    typeof connection.providerSpecificData === "object"
+  ) {
+    const workspaceId = (connection.providerSpecificData as Record<string, unknown>).workspaceId;
+    if (typeof workspaceId === "string" && workspaceId.trim().length > 0) {
+      headers["chatgpt-account-id"] = workspaceId.trim();
+    }
+  }
+
   const init: RequestInit = {
     method: config.method,
-    headers: {
-      [config.authHeader]: `${config.authPrefix || ""}${connection.accessToken}`,
-      ...config.extraHeaders,
-    },
+    headers,
     signal: AbortSignal.timeout(timeoutMs),
   };
   if (config.body) init.body = config.body;
