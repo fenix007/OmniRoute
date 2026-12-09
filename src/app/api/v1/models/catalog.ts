@@ -6,7 +6,6 @@ import {
   getAllCustomModels,
   getSettings,
   getProviderNodes,
-  getModelIsHidden,
   getModelAliases,
 } from "@/lib/localDb";
 import { extractAliasBackedModels } from "./aliasBackedModels";
@@ -31,7 +30,20 @@ import {
   createBuiltinAutoCombo,
   isPaidTierAutoId,
 } from "@omniroute/open-sse/services/autoCombo/builtinCatalog";
-import { getAllSyncedAvailableModels, type SyncedAvailableModel } from "@/lib/db/models";
+import {
+  getAllSyncedAvailableModels,
+  getHiddenModelsByProvider,
+  type SyncedAvailableModel,
+} from "@/lib/db/models";
+import {
+  buildCatalogKeyScope,
+  getCatalogAllowlistCacheSignature,
+  isAutoCombosCatalogDisabled,
+  isProviderAllowedInCatalog,
+  isUnrestrictedCatalogKeyMeta,
+  parseModelsCatalogAllowlist,
+  type CatalogKeyMetaLike,
+} from "./catalogAllowlist";
 import { getModelCatalogCacheVersion } from "@/lib/db/readCache";
 import { getCompatibleFallbackModels } from "@/lib/providers/managedAvailableModels";
 import { getOpenRouterCatalog } from "@/lib/catalog/openrouterCatalog";
@@ -127,12 +139,11 @@ export function __getCatalogBuilderRunsForTest(): number {
   return _catalogBuilderRuns;
 }
 
-function buildCatalogCacheKey(request: Request): string {
+function buildCatalogCacheKey(request: Request, keyScope: string): string {
   const url = new URL(request.url);
   const prefix = url.searchParams.get("prefix") || "";
-  const apiKey = extractApiKey(request) || "";
   const isCodex = isCodexModelCatalogClient(request) ? "1" : "0";
-  return `${prefix}|${isCodex}|${apiKey}`;
+  return `${prefix}|${isCodex}|${keyScope}|${getCatalogAllowlistCacheSignature()}`;
 }
 
 // Tracks the model-catalog cache version (src/lib/db/readCache.ts) as of the last
@@ -202,7 +213,20 @@ export async function getUnifiedModelsResponse(
   }
 
   dropCatalogCacheIfStateChanged();
-  const cacheKey = buildCatalogCacheKey(request);
+  const apiKeyForCache = extractApiKey(request);
+  let keyMetaForCache: CatalogKeyMetaLike | null = null;
+  if (apiKeyForCache) {
+    try {
+      const { getApiKeyMetadata } = await import("@/lib/db/apiKeys");
+      keyMetaForCache = (await getApiKeyMetadata(apiKeyForCache)) as CatalogKeyMetaLike | null;
+    } catch {
+      keyMetaForCache = null;
+    }
+  }
+  const cacheKey = buildCatalogCacheKey(
+    request,
+    buildCatalogKeyScope(apiKeyForCache, keyMetaForCache)
+  );
   const cached = catalogCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return new Response(cached.body, {
@@ -300,6 +324,10 @@ async function buildUnifiedModelsResponseCore(
       aliasOrProviderId;
     // Issue #96: Allow blocking specific providers from the models list
     const blockedProviders = normalizeBlockedProviderSet(settings.blockedProviders);
+    const catalogAllowlist = parseModelsCatalogAllowlist();
+    const hiddenModelsByProvider = getHiddenModelsByProvider();
+    const isModelHidden = (providerId: string, modelId: string): boolean =>
+      hiddenModelsByProvider.get(providerId)?.has(modelId) === true;
     // #6316: Opt-in filter — hide paid-only models via `isFreeModel()`. Only applied to
     // PROVIDER_MODELS + OpenRouter loops (where pricing metadata / :free suffix / catalog
     // membership is available). Modality registries (embedding/image/rerank/audio/
@@ -651,6 +679,7 @@ async function buildUnifiedModelsResponseCore(
     // #4164 entry is emitted instead, so the id is never dropped.
     // #4235 Phase B: also advertise the curated `auto/<category>[:<tier>]` combos.
     // #6453: also advertise the `auto/<family>` combos (auto/glm, auto/minimax, ...).
+    if (!isAutoCombosCatalogDisabled(catalogAllowlist)) {
     for (const autoId of [
       ...Object.keys(AUTO_TEMPLATE_VARIANTS),
       ...AUTO_SUFFIX_VARIANTS,
@@ -694,8 +723,10 @@ async function buildUnifiedModelsResponseCore(
         models.push(baseAutoEntry);
       }
     }
+    }
 
     // Add combos first (they appear at the top) — only active ones
+    if (isProviderAllowedInCatalog(catalogAllowlist, "combo")) {
     for (const combo of combos) {
       if (combo.isActive === false || combo.isHidden === true) continue;
       if (typeof combo.name !== "string" || combo.name.length === 0) continue;
@@ -709,7 +740,7 @@ async function buildUnifiedModelsResponseCore(
       if (
         comboTargets.some((target) => {
           const resolved = getComboTargetModelId(target);
-          return resolved ? getModelIsHidden(resolved.providerId, resolved.modelId) : false;
+          return resolved ? isModelHidden(resolved.providerId, resolved.modelId) : false;
         })
       ) {
         continue;
@@ -728,6 +759,7 @@ async function buildUnifiedModelsResponseCore(
         parent: null,
         ...comboMetadata,
       });
+    }
     }
 
     let syncedModelsByProvider: Record<string, SyncedAvailableModel[]> = {};
@@ -750,6 +782,7 @@ async function buildUnifiedModelsResponseCore(
       const canonicalProviderId = resolveCanonicalProviderId(alias, providerId);
 
       if (
+        !isProviderAllowedInCatalog(catalogAllowlist, alias, canonicalProviderId, providerId) ||
         isNoAuthProviderBlocked(blockedProviders, canonicalProviderId, alias) ||
         blockedProviders.has(alias) ||
         blockedProviders.has(canonicalProviderId)
@@ -766,7 +799,7 @@ async function buildUnifiedModelsResponseCore(
       for (const model of providerModels) {
         if (!providerSupportsModel(canonicalProviderId, model.id)) continue;
         const aliasId = `${alias}/${model.id}`;
-        if (getModelIsHidden(canonicalProviderId, model.id)) continue;
+        if (isModelHidden(canonicalProviderId, model.id)) continue;
         if (shouldHidePaid(canonicalProviderId, model.id, (model as { pricing?: unknown }).pricing))
           continue;
 
@@ -807,9 +840,10 @@ async function buildUnifiedModelsResponseCore(
       }
     }
 
+    if (isProviderAllowedInCatalog(catalogAllowlist, "codex", "cx")) {
     for (const modelId of CODEX_NATIVE_UNPREFIXED_MODELS) {
       if (!providerSupportsModel("codex", modelId)) continue;
-      if (getModelIsHidden("codex", modelId)) continue;
+      if (isModelHidden("codex", modelId)) continue;
 
       const alias = providerIdToAlias.codex || "cx";
       const aliasId = `${alias}/${modelId}`;
@@ -833,6 +867,7 @@ async function buildUnifiedModelsResponseCore(
         });
       }
     }
+    }
 
     try {
       for (const [providerId, syncedModels] of Object.entries(syncedModelsByProvider)) {
@@ -844,6 +879,18 @@ async function buildUnifiedModelsResponseCore(
         const alias = prefix || providerIdToAlias[providerId] || providerId;
         const canonicalProviderId = resolveCanonicalProviderId(alias, providerId);
         const parentProviderType = nodeIdToProviderType[providerId];
+
+        if (
+          !isProviderAllowedInCatalog(
+            catalogAllowlist,
+            alias,
+            canonicalProviderId,
+            providerId,
+            parentProviderType
+          )
+        ) {
+          continue;
+        }
 
         if (
           !activeAliases.has(alias) &&
@@ -859,7 +906,7 @@ async function buildUnifiedModelsResponseCore(
           if (canonicalProviderId === "codex" && isCodexDiscoveryModelExcluded(sm)) {
             continue;
           }
-          if (getModelIsHidden(providerId, sm.id)) continue;
+          if (isModelHidden(providerId, sm.id)) continue;
           // #6457: some upstream discovery catalogs (e.g. HuggingFace's live
           // `/v1/models`) return image/diffusion models with no modality info,
           // so `endpoints` below would default to ["chat"] and misrepresent
@@ -981,6 +1028,7 @@ async function buildUnifiedModelsResponseCore(
     }
 
     if (
+      isProviderAllowedInCatalog(catalogAllowlist, "openrouter", "or") &&
       activeAliases.has("openrouter") &&
       !blockedProviders.has("openrouter") &&
       !providersWithSyncedModels.has("openrouter")
@@ -1055,6 +1103,7 @@ async function buildUnifiedModelsResponseCore(
 
       // FIX #1752: Ensure blocked providers are not returned for non-chat models
       if (
+        !isProviderAllowedInCatalog(catalogAllowlist, alias, canonicalProviderId, provider) ||
         blockedProviders.has(alias) ||
         blockedProviders.has(canonicalProviderId) ||
         blockedProviders.has(provider)
@@ -1088,7 +1137,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(embModel.provider)) continue;
       const rawModelId = embModel.id.split("/").pop() || embModel.id;
       if (!providerSupportsModel(embModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(embModel.provider, rawModelId)) continue;
+      if (isModelHidden(embModel.provider, rawModelId)) continue;
       if (hasEquivalentSpecialtyModel(embModel.provider, rawModelId, "embedding", embModel.id)) {
         continue;
       }
@@ -1108,7 +1157,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(imgModel.provider)) continue;
       const rawModelId = imgModel.id.split("/").pop() || imgModel.id;
       if (!providerSupportsModel(imgModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(imgModel.provider, rawModelId)) continue;
+      if (isModelHidden(imgModel.provider, rawModelId)) continue;
       models.push({
         id: imgModel.id,
         object: "model",
@@ -1127,7 +1176,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(rerankModel.provider)) continue;
       const rawModelId = rerankModel.id.split("/").pop() || rerankModel.id;
       if (!providerSupportsModel(rerankModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(rerankModel.provider, rawModelId)) continue;
+      if (isModelHidden(rerankModel.provider, rawModelId)) continue;
       if (hasEquivalentSpecialtyModel(rerankModel.provider, rawModelId, "rerank", rerankModel.id)) {
         continue;
       }
@@ -1146,7 +1195,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(audioModel.provider)) continue;
       const rawModelId = audioModel.id.split("/").pop() || audioModel.id;
       if (!providerSupportsModel(audioModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(audioModel.provider, rawModelId)) continue;
+      if (isModelHidden(audioModel.provider, rawModelId)) continue;
       models.push({
         id: audioModel.id,
         object: "model",
@@ -1162,7 +1211,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(modModel.provider)) continue;
       const rawModelId = modModel.id.split("/").pop() || modModel.id;
       if (!providerSupportsModel(modModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(modModel.provider, rawModelId)) continue;
+      if (isModelHidden(modModel.provider, rawModelId)) continue;
       models.push({
         id: modModel.id,
         object: "model",
@@ -1177,7 +1226,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(videoModel.provider)) continue;
       const rawModelId = videoModel.id.split("/").pop() || videoModel.id;
       if (!providerSupportsModel(videoModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(videoModel.provider, rawModelId)) continue;
+      if (isModelHidden(videoModel.provider, rawModelId)) continue;
       models.push({
         id: videoModel.id,
         object: "model",
@@ -1192,7 +1241,7 @@ async function buildUnifiedModelsResponseCore(
       if (!isProviderActive(musicModel.provider)) continue;
       const rawModelId = musicModel.id.split("/").pop() || musicModel.id;
       if (!providerSupportsModel(musicModel.provider, rawModelId)) continue;
-      if (getModelIsHidden(musicModel.provider, rawModelId)) continue;
+      if (isModelHidden(musicModel.provider, rawModelId)) continue;
       models.push({
         id: musicModel.id,
         object: "model",
@@ -1224,6 +1273,16 @@ async function buildUnifiedModelsResponseCore(
         // or the parent provider type (for compatible providers whose node ID is a UUID)
         const parentProviderType = nodeIdToProviderType[providerId];
         if (
+          !isProviderAllowedInCatalog(
+            catalogAllowlist,
+            alias,
+            canonicalProviderId,
+            providerId,
+            parentProviderType
+          )
+        )
+          continue;
+        if (
           !activeAliases.has(alias) &&
           !activeAliases.has(canonicalProviderId) &&
           !activeAliases.has(providerId) &&
@@ -1235,7 +1294,7 @@ async function buildUnifiedModelsResponseCore(
           const modelId = typeof model.id === "string" ? model.id : null;
           if (!modelId) continue;
           if (model.isHidden === true) continue;
-          if (getModelIsHidden(canonicalProviderId, modelId)) continue;
+          if (isModelHidden(canonicalProviderId, modelId)) continue;
           // #6328: apply hidePaidModels to user-defined custom rows too.
           // Custom entries do not carry pricing, so shouldHidePaid() decides
           // via FREE_MODEL_IDS_BY_PROVIDER — matches synced/PROVIDER_MODELS.
@@ -1351,6 +1410,7 @@ async function buildUnifiedModelsResponseCore(
         const canonicalProviderId = resolveCanonicalProviderId(providerKey);
         if (!canonicalProviderId) continue;
         if (
+          !isProviderAllowedInCatalog(catalogAllowlist, providerKey, canonicalProviderId) ||
           blockedProviders.has(providerKey) ||
           blockedProviders.has(canonicalProviderId) ||
           isNoAuthProviderBlocked(blockedProviders, canonicalProviderId, providerKey)
@@ -1367,7 +1427,7 @@ async function buildUnifiedModelsResponseCore(
           continue;
         }
 
-        if (getModelIsHidden(canonicalProviderId, modelId)) continue;
+        if (isModelHidden(canonicalProviderId, modelId)) continue;
         // #6328: apply hidePaidModels to alias-backed rows too. Alias mappings
         // point at providerKey/modelId with no pricing, so shouldHidePaid()
         // decides via the FREE_MODEL_IDS_BY_PROVIDER catalog tier.
@@ -1435,11 +1495,13 @@ async function buildUnifiedModelsResponseCore(
       const prefix = providerIdToPrefix[providerId];
       const alias = prefix || providerIdToAlias[providerId] || providerId;
       const canonicalProviderId = resolveCanonicalProviderId(alias, providerId);
+      if (!isProviderAllowedInCatalog(catalogAllowlist, alias, canonicalProviderId, providerId))
+        continue;
 
       for (const model of fallbackModels) {
         const modelId = typeof model.id === "string" ? model.id : null;
         if (!modelId) continue;
-        if (getModelIsHidden(canonicalProviderId, modelId)) continue;
+        if (isModelHidden(canonicalProviderId, modelId)) continue;
         // #6328: apply hidePaidModels to managed-fallback rows too. Compatible
         // provider fallbacks lack pricing; shouldHidePaid() decides via the
         // FREE_MODEL_IDS_BY_PROVIDER catalog tier.
@@ -1487,14 +1549,9 @@ async function buildUnifiedModelsResponseCore(
           timestamp,
           (c) => buildComboCatalogMetadata(c, combos)
         );
-      } else if (!keyMeta) {
-        // #6406: A valid apiKey without a DB metadata row is an env-var master key
-        // (OMNIROUTE_API_KEY / ROUTER_API_KEY per isValidApiKey). Those keys have no
-        // per-key allow/deny/quota restrictions — they authenticate the request but
-        // do NOT scope the catalog. Skipping the per-model filter matches the intent:
-        // auth GATES access; env-var master keys see everything the unauth path sees.
-        // Without this branch, isModelAllowedForKey returns false for every model
-        // (metadata missing → deny), collapsing /v1/models to 0 entries.
+      } else if (isUnrestrictedCatalogKeyMeta(keyMeta)) {
+        // Master env keys (!keyMeta) and DB keys with no model/quota ACL see the full
+        // catalog; skip the per-model isModelAllowedForKey N+1 loop.
       } else {
         const filtered = [];
         for (const m of models) {

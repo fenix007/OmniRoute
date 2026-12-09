@@ -10,7 +10,11 @@ import {
   decryptConnectionFields,
   migrateLegacyEncryptedString,
 } from "./encryption";
-import { invalidateDbCache, invalidateProviderConnectionUsageCache } from "./readCache";
+import {
+  invalidateDbCache,
+  invalidateProviderConnectionUsageCache,
+  NON_CATALOG_CONNECTION_FIELDS,
+} from "./readCache";
 import { normalizeProviderSpecificData } from "@/lib/providers/requestDefaults";
 import { bumpProxyConfigGeneration } from "./settings";
 import { webSessionCredentialKey, parseProviderSpecificData } from "./webSessionDedup";
@@ -577,14 +581,14 @@ export async function updateProviderConnection(id: string, data: JsonRecord) {
   }
   _updateConnectionRow(db, id, encryptConnectionFields({ ...merged }));
   backupDbFile("pre-write");
-  // Usage bookkeeping is written on ordinary routing requests. Keep routing
-  // reads fresh without expiring the expensive, unchanged /v1/models catalog.
-  // Any other field (including unknown future fields) retains full invalidation.
+  // Runtime bookkeeping (usage, cooldowns, transient errors, health checks, token
+  // refreshes) never changes /v1/models membership. Refresh routing connections
+  // without expiring the unchanged model catalog; config/status fields still bust it.
   const changedFields = Object.keys(data);
-  const usageOnly =
+  const nonCatalogOnly =
     changedFields.length > 0 &&
-    changedFields.every((field) => field === "lastUsedAt" || field === "consecutiveUseCount");
-  if (usageOnly) invalidateProviderConnectionUsageCache();
+    changedFields.every((field) => NON_CATALOG_CONNECTION_FIELDS.has(field));
+  if (nonCatalogOnly) invalidateProviderConnectionUsageCache();
   else invalidateDbCache("connections");
   bumpProxyConfigGeneration();
 

@@ -54,13 +54,42 @@ export interface SearchProviderCountRow {
 // /api/provider-metrics — aggregate per-provider stats
 // ---------------------------------------------------------------------------
 
+const DEFAULT_PROD_PROVIDER_METRICS_CACHE_TTL_MS = 3_000;
+const providerMetricsCache = new WeakMap<
+  object,
+  { rows: ProviderMetricRow[]; expiresAt: number }
+>();
+
+function getProviderMetricsCacheTtlMs(): number {
+  const raw = process.env.OMNIROUTE_PROVIDER_METRICS_CACHE_TTL_MS;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return process.env.NODE_ENV === "production" ? DEFAULT_PROD_PROVIDER_METRICS_CACHE_TTL_MS : 0;
+}
+
+export function __resetProviderMetricsCacheForTest(): void {
+  const db = getDbInstance();
+  providerMetricsCache.delete(db as unknown as object);
+}
+
 /**
  * Returns one row per provider with call-level aggregates plus last-status
  * subselects. Excludes rows where provider is NULL or '-'.
  */
 export function getProviderMetrics(): ProviderMetricRow[] {
   const db = getDbInstance();
-  return db
+  const dbObj = db as unknown as { open?: boolean };
+  const ttlMs = getProviderMetricsCacheTtlMs();
+  if (ttlMs > 0 && dbObj.open !== false) {
+    const cached = providerMetricsCache.get(dbObj);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.rows.map((row) => ({ ...row }));
+    }
+  }
+
+  const rows = db
     .prepare(
       `SELECT
           c.provider,
@@ -99,6 +128,15 @@ export function getProviderMetrics(): ProviderMetricRow[] {
         GROUP BY c.provider`
     )
     .all() as ProviderMetricRow[];
+
+  if (ttlMs > 0) {
+    providerMetricsCache.set(dbObj, {
+      rows: rows.map((row) => ({ ...row })),
+      expiresAt: Date.now() + ttlMs,
+    });
+  }
+
+  return rows;
 }
 
 // ---------------------------------------------------------------------------

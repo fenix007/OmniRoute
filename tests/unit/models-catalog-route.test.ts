@@ -1309,7 +1309,20 @@ test("v1 models catalog returns 500 when model compatibility lookup crashes", as
 
   db.prepare = (sql) => {
     const statement = originalPrepare(sql);
-    if (String(sql) !== "SELECT value FROM key_value WHERE namespace = ? AND key = ?") {
+    const sqlStr = String(sql);
+    if (sqlStr.includes("modelCompatOverrides")) {
+      return new Proxy(statement, {
+        get(target, prop, receiver) {
+          if (prop === "all" || prop === "get") {
+            return () => {
+              throw new Error("compat lookup boom");
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    }
+    if (sqlStr !== "SELECT value FROM key_value WHERE namespace = ? AND key = ?") {
       return statement;
     }
 

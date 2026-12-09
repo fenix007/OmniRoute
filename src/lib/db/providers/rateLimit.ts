@@ -3,7 +3,7 @@
  */
 
 import { getDbInstance } from "../core";
-import { invalidateDbCache } from "../readCache";
+import { invalidateProviderConnectionUsageCache } from "../readCache";
 
 interface StatementLike<TRow = unknown> {
   all: (...params: unknown[]) => TRow[];
@@ -32,7 +32,7 @@ export function setConnectionRateLimitUntil(connectionId: string, until: number 
   db.prepare(
     "UPDATE provider_connections SET rate_limited_until = ?, updated_at = ? WHERE id = ?"
   ).run(until, new Date().toISOString(), connectionId);
-  invalidateDbCache("connections");
+  invalidateProviderConnectionUsageCache();
 }
 
 /**
@@ -185,7 +185,7 @@ export function clearStaleCrashCooldowns(): { cleared: number } {
     stmt.run(now, row.id);
   }
 
-  invalidateDbCache("connections");
+  invalidateProviderConnectionUsageCache();
 
   return { cleared: toReset.length };
 }

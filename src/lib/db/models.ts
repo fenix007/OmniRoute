@@ -798,12 +798,13 @@ export function getHiddenModelsByProvider(): Map<string, Set<string>> {
   const db = getDbInstance();
   const result = new Map<string, Set<string>>();
 
-  // Query all rows from key_value for both namespaces
+  // Query all rows from key_value for both namespaces; order modelCompatOverrides
+  // before customModels so an explicit customModels isHidden=false overrides compat.
   const rows = db
     .prepare(
-      "SELECT key, value FROM key_value WHERE namespace IN ('modelCompatOverrides', 'customModels')"
+      "SELECT namespace, key, value FROM key_value WHERE namespace IN ('modelCompatOverrides', 'customModels') ORDER BY CASE WHEN namespace = 'modelCompatOverrides' THEN 0 ELSE 1 END"
     )
-    .all() as Array<{ key: string; value: string | null }>;
+    .all() as Array<{ namespace: string; key: string; value: string | null }>;
 
   for (const row of rows) {
     if (!row.value) continue;
@@ -811,12 +812,20 @@ export function getHiddenModelsByProvider(): Map<string, Set<string>> {
       const parsed = JSON.parse(row.value);
       if (!Array.isArray(parsed)) continue;
       for (const entry of parsed) {
-        if (entry && typeof entry === "object" && entry.isHidden) {
-          const modelId = entry.id;
-          if (typeof modelId === "string" && modelId.length > 0) {
+        if (!entry || typeof entry !== "object") continue;
+        const modelId = entry.id;
+        if (typeof modelId !== "string" || modelId.length === 0) continue;
+        if (row.namespace === "customModels") {
+          if (!Object.prototype.hasOwnProperty.call(entry, "isHidden")) continue;
+          if (entry.isHidden) {
             if (!result.has(row.key)) result.set(row.key, new Set());
             result.get(row.key)!.add(modelId);
+          } else {
+            result.get(row.key)?.delete(modelId);
           }
+        } else if (entry.isHidden) {
+          if (!result.has(row.key)) result.set(row.key, new Set());
+          result.get(row.key)!.add(modelId);
         }
       }
     } catch {

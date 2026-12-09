@@ -1914,3 +1914,12 @@ headers and overrides, and the provider translation snapshots.
 - Allow reactive `unauthorized_recovery` refresh on Codex `/wham/usage` `401` during scheduled/bulk quota sync (`src/lib/usage/providerLimits.ts`, `src/lib/usage/providerLimits/refreshState.ts`, `src/lib/db/providers.ts`) while keeping proactive refresh disabled for rotating providers.
 - Allow `tokenHealthCheck` (`src/lib/tokenHealthCheck.ts`, `src/lib/tokenHealthCheckExpired.ts`) to probe inactive system-expired connections that are not confirmed dead (`lastErrorType !== "unrecoverable_refresh_error"`) and restore `isActive: true` when the probe succeeds; align `oauthTestConfig.ts` Codex probe headers with `codex_cli_rs/0.174.0` and `chatgpt-account-id`.
 - Regression coverage: `tests/unit/codex-oauth-refresh-recovery.test.ts` and updated `tests/unit/codex-oauth-refresh-persist-6352.test.ts`.
+
+## `/v1/models` and `/api/provider-metrics` CPU stall fixes + catalog allowlist — 2026-12-09
+
+- Eliminate N+1 SQLite `getModelIsHidden()` loops in `src/app/api/v1/models/catalog.ts` by loading hidden models once per build via `getHiddenModelsByProvider()` (preserving explicit `customModels.isHidden = false` precedence in `src/lib/db/models.ts`).
+- Share the `/v1/models` response cache across all unrestricted API keys (`buildCatalogKeyScope` in `src/app/api/v1/models/catalogAllowlist.ts`) and skip the per-model `isModelAllowedForKey()` loop when a key has no model/quota ACL.
+- Prevent transient runtime connection updates (cooldowns in `src/lib/db/providers/rateLimit.ts`, backoff/error/healthcheck/token-refresh fields in `src/lib/db/providers.ts` via `NON_CATALOG_CONNECTION_FIELDS` in `src/lib/db/readCache.ts`) from busting `modelCatalogCacheVersion`.
+- Add `OMNIROUTE_MODELS_CATALOG_ALLOWLIST` and `OMNIROUTE_MODELS_CATALOG_DISABLE_AUTO` (`src/app/api/v1/models/catalogAllowlist.ts`) so deployments can restrict `/v1/models` discovery (e.g. `codex,combo,kiro` without the 36 built-in `auto/*` virtual combos) without affecting combo fallback routing or direct model calls.
+- Add covering SQLite index `idx_cl_provider_metrics` on `call_logs(provider, timestamp DESC, id DESC, status, duration, error_summary)` (`src/lib/db/schemaColumns.ts`) plus a db-scoped short TTL cache (`OMNIROUTE_PROVIDER_METRICS_CACHE_TTL_MS`, default 3s in production) in `src/lib/db/callLogStats.ts` so frequent `/api/provider-metrics` monitoring polls use covering index seeks and avoid repeated full-table scans.
+- Regression coverage: `tests/unit/perf-models-provider-metrics.test.ts`.

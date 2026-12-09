@@ -223,6 +223,28 @@ export function invalidateModelCatalogCache(): void {
   modelCatalogCacheVersion++;
 }
 
+/** Connection fields whose updates affect routing/runtime state only, never /v1/models. */
+export const NON_CATALOG_CONNECTION_FIELDS = new Set([
+  "lastUsedAt",
+  "consecutiveUseCount",
+  "rateLimitedUntil",
+  "backoffLevel",
+  "lastError",
+  "lastErrorAt",
+  "lastErrorType",
+  "lastErrorSource",
+  "errorCode",
+  "lastHealthCheckAt",
+  "testStatus",
+  "accessToken",
+  "refreshToken",
+  "idToken",
+  "expiresAt",
+  "tokenExpiresAt",
+  "expiresIn",
+  "updatedAt",
+]);
+
 /** Refresh routing usage counters without discarding the unchanged model catalog. */
 export function invalidateProviderConnectionUsageCache(): void {
   connectionsCache.invalidate();
