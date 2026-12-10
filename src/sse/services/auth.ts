@@ -82,10 +82,7 @@ import { resolveAccountProxiesFromRegistry } from "./noAuthProxyResolution";
 import * as log from "../utils/logger";
 import { fisherYatesShuffle, getNextFromDeckSync } from "@/shared/utils/shuffleDeck";
 import { selectCodexDeadlineConnection } from "./codexQuotaDeadlineRouting";
-import {
-  isCodexOverloadFailure,
-  recordCodexOverload,
-} from "@omniroute/open-sse/services/codexConnectionHealth.ts";
+import { recordCodexOverloadCooldownMs } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
 import { resolveSessionIdentity } from "@omniroute/open-sse/services/sessionIdentity.ts";
 import { inspectSessionAccountAffinity } from "@/lib/db/sessionAccountAffinity";
 import { buildSessionRouting } from "./sessionRoutingDiagnostics";
@@ -1993,10 +1990,6 @@ export async function markAccountUnavailable(
     isCombo?: boolean;
   } = {}
 ) {
-  if (provider === "codex" && isCodexOverloadFailure(status, errorText)) {
-    recordCodexOverload(connectionId);
-  }
-
   const currentMutex = markMutexes.get(connectionId) || Promise.resolve();
   let resolveMutex: (() => void) | undefined;
   markMutexes.set(
@@ -2258,7 +2251,12 @@ export async function markAccountUnavailable(
       result as { permanent?: boolean; creditsExhausted?: boolean },
       providerErrorType
     );
-    const cooldownMs = terminalStatus ? 0 : rawCooldownMs;
+    const cooldownMs = terminalStatus
+      ? 0
+      : Math.max(
+          rawCooldownMs,
+          recordCodexOverloadCooldownMs(provider, connectionId, status, errorText)
+        );
 
     // ── #3027: per-model subscription/permission 403 → model-only lockout ──
     if (isPerModelQuotaProvider && status === 403 && provider && model && !terminalStatus) {

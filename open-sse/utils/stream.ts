@@ -363,17 +363,29 @@ function toStreamFailureStatus(value: unknown): number | null {
   return null;
 }
 
+const STREAM_RATE_LIMIT_KEYWORDS = [
+  "usage_limit_reached",
+  "rate_limit",
+  "rate limit",
+  "quota",
+  "too many requests",
+  "limit reached",
+  "limit has been reached",
+  "no credits remaining",
+  "out of credits",
+  "insufficient credits",
+  "insufficient credit",
+  "credit balance is too low",
+  "credit_balance_too_low",
+  "billing_hard_limit_reached",
+  "insufficient balance",
+  "insufficient_balance",
+  "insufficient account balance",
+] as const;
+
 function looksLikeStreamRateLimit(code: string, type: string, message: string): boolean {
   const haystack = `${code} ${type} ${message}`.toLowerCase();
-  return (
-    haystack.includes("usage_limit_reached") ||
-    haystack.includes("rate_limit") ||
-    haystack.includes("rate limit") ||
-    haystack.includes("quota") ||
-    haystack.includes("too many requests") ||
-    haystack.includes("limit reached") ||
-    haystack.includes("limit has been reached")
-  );
+  return STREAM_RATE_LIMIT_KEYWORDS.some((keyword) => haystack.includes(keyword));
 }
 
 function normalizeStreamFailurePayload(payload: unknown): StreamFailurePayload | null {

@@ -1,26 +1,36 @@
 /**
- * Short-term health of Codex connections, used to steer *new* sessions away
- * from accounts the backend is currently throttling.
+ * Short-term health and overload quarantine for Codex connections, used to
+ * steer *new* sessions away from accounts the backend is currently throttling
+ * and to keep repeatedly overloaded accounts out of rotation via escalating
+ * cooldowns.
  *
  * Production shows two clusters of equally-planned accounts: some answer with
- * "servers are currently overloaded" 502s and roughly double TTFT, others stay
- * fast. Quota-deadline routing alone keeps feeding the throttled ones. Pinned
- * sessions never consult this (moving them would throw away a warm prompt
- * cache, which costs far more than the TTFT gap), so it only shapes the choice
- * of a connection for a session that has none yet.
+ * "servers are currently overloaded" 502s and high slow-start/TTFT latency,
+ * while others stay fast. Quota-deadline routing alone keeps feeding throttled
+ * accounts because their unspent quota grows their idle deficit. Pinned
+ * sessions never consult the health multiplier (eviction on failure handles
+ * those), so it only shapes selection for sessions without a pin.
  *
- * State is in-memory and decays on its own: events older than WINDOW_MS are
+ * State is in-memory and decays on its own: overload events older than
+ * OVERLOAD_WINDOW_MS and latency events older than LATENCY_WINDOW_MS are
  * dropped, so a demoted account returns to rotation without new traffic.
  */
 
-const WINDOW_MS = 10 * 60_000;
+const OVERLOAD_WINDOW_MS = 90 * 60_000;
 /** Overload events lose half their weight every OVERLOAD_HALF_LIFE_MS. */
-const OVERLOAD_HALF_LIFE_MS = 3 * 60_000;
+const OVERLOAD_HALF_LIFE_MS = 15 * 60_000;
+/** Latency window for TTFT and slow-start observations. */
+const LATENCY_WINDOW_MS = 15 * 60_000;
+/** Escalating cooldowns (1st, 2nd, 3rd+ overload in OVERLOAD_WINDOW_MS). */
+const OVERLOAD_COOLDOWN_TIERS_MS = [2 * 60_000, 10 * 60_000, 30 * 60_000] as const;
 /** TTFT samples needed on a connection before its latency is trusted. */
 const MIN_TTFT_SAMPLES = 5;
 /** A connection only counts as slow once its median TTFT exceeds the pool's by this much. */
 const SLOW_RATIO = 1.3;
-const MIN_FACTOR = 0.1;
+/** Slow-start count required before excess slow starts demote a connection. */
+const MIN_SLOW_STARTS = 3;
+const SLOW_START_EXCESS_WEIGHT = 0.5;
+const MIN_FACTOR = 0.02;
 const MAX_SAMPLES = 200;
 
 const OVERLOAD_PATTERN =
@@ -45,10 +55,11 @@ function entry(connectionId: string): ConnectionEvents {
 }
 
 function prune(current: ConnectionEvents, nowMs: number): void {
-  const cutoff = nowMs - WINDOW_MS;
-  current.overloads = current.overloads.filter((at) => at > cutoff).slice(-MAX_SAMPLES);
-  current.ttft = current.ttft.filter((sample) => sample.at > cutoff).slice(-MAX_SAMPLES);
-  current.slowStarts = current.slowStarts.filter((at) => at > cutoff).slice(-MAX_SAMPLES);
+  const overloadCutoff = nowMs - OVERLOAD_WINDOW_MS;
+  const latencyCutoff = nowMs - LATENCY_WINDOW_MS;
+  current.overloads = current.overloads.filter((at) => at > overloadCutoff).slice(-MAX_SAMPLES);
+  current.ttft = current.ttft.filter((sample) => sample.at > latencyCutoff).slice(-MAX_SAMPLES);
+  current.slowStarts = current.slowStarts.filter((at) => at > latencyCutoff).slice(-MAX_SAMPLES);
 }
 
 function median(values: number[]): number | null {
@@ -73,6 +84,37 @@ export function recordCodexOverload(connectionId: string, nowMs = Date.now()): v
   prune(current, nowMs);
 }
 
+/**
+ * Escalating cooldown for Codex overload failures (2m -> 10m -> 30m) based on
+ * recent overload count within OVERLOAD_WINDOW_MS.
+ */
+export function getCodexOverloadCooldownMs(connectionId: string, nowMs = Date.now()): number {
+  const current = events.get(connectionId);
+  if (!current) return 0;
+  prune(current, nowMs);
+  const count = current.overloads.length;
+  if (count <= 0) return 0;
+  return OVERLOAD_COOLDOWN_TIERS_MS[Math.min(count, OVERLOAD_COOLDOWN_TIERS_MS.length) - 1];
+}
+
+/**
+ * Records a Codex overload failure when applicable and returns its escalated
+ * quarantine cooldown in ms (0 for non-Codex or non-overload failures).
+ */
+export function recordCodexOverloadCooldownMs(
+  provider: string | null | undefined,
+  connectionId: string,
+  status: number,
+  errorText: unknown,
+  nowMs = Date.now()
+): number {
+  if (provider !== "codex" || !connectionId || !isCodexOverloadFailure(status, errorText)) {
+    return 0;
+  }
+  recordCodexOverload(connectionId, nowMs);
+  return getCodexOverloadCooldownMs(connectionId, nowMs);
+}
+
 export function recordCodexTtft(connectionId: string, ttftMs: number, nowMs = Date.now()): void {
   if (!connectionId || !Number.isFinite(ttftMs) || ttftMs <= 0) return;
   const current = entry(connectionId);
@@ -80,10 +122,68 @@ export function recordCodexTtft(connectionId: string, ttftMs: number, nowMs = Da
   prune(current, nowMs);
 }
 
+function peerTtftMedian(
+  connectionId: string,
+  poolIds: readonly string[],
+  nowMs: number
+): number | null {
+  const peers: number[] = [];
+  for (const id of poolIds) {
+    if (id === connectionId) continue;
+    const peer = events.get(id);
+    if (!peer) continue;
+    prune(peer, nowMs);
+    if (peer.ttft.length < MIN_TTFT_SAMPLES) continue;
+    const peerMedian = median(peer.ttft.map((sample) => sample.ms));
+    if (peerMedian !== null) peers.push(peerMedian);
+  }
+  return median(peers);
+}
+
+function ttftPenaltyFactor(
+  current: ConnectionEvents,
+  connectionId: string,
+  poolIds: readonly string[],
+  nowMs: number
+): number {
+  if (current.ttft.length < MIN_TTFT_SAMPLES) return 1;
+  const own = median(current.ttft.map((sample) => sample.ms));
+  const poolMedian = peerTtftMedian(connectionId, poolIds, nowMs);
+  if (own !== null && poolMedian !== null && own > poolMedian * SLOW_RATIO) {
+    return poolMedian / own;
+  }
+  return 1;
+}
+
+function slowStartPenaltyFactor(
+  current: ConnectionEvents,
+  connectionId: string,
+  poolIds: readonly string[],
+  nowMs: number
+): number {
+  const ownCount = current.slowStarts.length;
+  if (ownCount < MIN_SLOW_STARTS) return 1;
+
+  const peerCounts: number[] = [];
+  for (const id of poolIds) {
+    if (id === connectionId) continue;
+    const peer = events.get(id);
+    if (peer) prune(peer, nowMs);
+    peerCounts.push(peer ? peer.slowStarts.length : 0);
+  }
+  const peerMedian = median(peerCounts);
+  const baseline =
+    peerMedian === null ? MIN_SLOW_STARTS - 1 : Math.max(MIN_SLOW_STARTS - 1, peerMedian + 1);
+  const excess = ownCount - baseline;
+  if (excess <= 0) return 1;
+  return 1 / (1 + excess * SLOW_START_EXCESS_WEIGHT);
+}
+
 /**
  * Multiplier in [MIN_FACTOR, 1] for a connection's routing weight.
- * `poolIds` are the candidates being compared; slowness is judged relative to
- * them so a globally slow backend does not demote everyone.
+ * `poolIds` are the candidates being compared; slowness and slow-start
+ * pressure are judged relative to them so a globally slow backend does not
+ * demote everyone.
  */
 export function codexConnectionHealthFactor(
   connectionId: string,
@@ -98,33 +198,18 @@ export function codexConnectionHealthFactor(
     (total, at) => total + 0.5 ** ((nowMs - at) / OVERLOAD_HALF_LIFE_MS),
     0
   );
-  let factor = 1 / (1 + overloadPressure);
-
-  if (current.ttft.length >= MIN_TTFT_SAMPLES) {
-    const own = median(current.ttft.map((sample) => sample.ms));
-    const peers = poolIds
-      .filter((id) => id !== connectionId)
-      .map((id) => {
-        const peer = events.get(id);
-        if (!peer) return null;
-        prune(peer, nowMs);
-        return peer.ttft.length >= MIN_TTFT_SAMPLES ? median(peer.ttft.map((s) => s.ms)) : null;
-      })
-      .filter((value): value is number => value !== null);
-    const poolMedian = median(peers);
-    if (own !== null && poolMedian !== null && own > poolMedian * SLOW_RATIO) {
-      factor *= poolMedian / own;
-    }
-  }
+  const factor =
+    (1 / (1 + overloadPressure)) *
+    ttftPenaltyFactor(current, connectionId, poolIds, nowMs) *
+    slowStartPenaltyFactor(current, connectionId, poolIds, nowMs);
 
   return Math.max(MIN_FACTOR, Math.min(1, factor));
 }
 
-/** Test hook. */
 /**
- * An attempt crossed the slow-start threshold without useful output. This is a
- * censored observation ("TTFT > T"), so it is kept apart from TTFT samples and
- * does not affect the health factor yet; it only feeds telemetry.
+ * An attempt crossed the slow-start threshold without useful output. Kept
+ * apart from TTFT samples; only repeated excess slow starts relative to peers
+ * (>= MIN_SLOW_STARTS) reduce the connection's health factor.
  */
 export function recordCodexSlowStart(connectionId: string, nowMs = Date.now()): void {
   if (!connectionId) return;
@@ -133,7 +218,7 @@ export function recordCodexSlowStart(connectionId: string, nowMs = Date.now()): 
   prune(current, nowMs);
 }
 
-/** Slow starts of a connection within the health window. */
+/** Slow starts of a connection within the latency window. */
 export function codexSlowStartCount(connectionId: string, nowMs = Date.now()): number {
   const current = events.get(connectionId);
   if (!current) return 0;
@@ -141,6 +226,7 @@ export function codexSlowStartCount(connectionId: string, nowMs = Date.now()): n
   return current.slowStarts.length;
 }
 
+/** Test hook. */
 export function resetCodexConnectionHealth(): void {
   events.clear();
 }
