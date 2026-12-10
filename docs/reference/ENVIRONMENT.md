@@ -531,8 +531,8 @@ process.env[`${PROVIDER_ID}_USER_AGENT`]
 | `CODEX_CLIENT_VERSION`           | `0.156.1`                                     | Override Codex client version independently of full UA string                                    |
 | `GITHUB_USER_AGENT`              | `GitHubCopilotChat/0.54.0`                    | When GitHub Copilot Chat updates                                                                 |
 | `ANTIGRAVITY_USER_AGENT`         | `antigravity/2.0.1 darwin/arm64`              | When Antigravity IDE updates                                                                     |
-| `KIRO_IDE_VERSION`               | `1.6.42`                                      | Override Kiro IDE version (honored only when strictly newer than the built-in pin)               |
-| `KIRO_USER_AGENT`                | `aws-sdk-js/1.0.0 ... KiroIDE-1.6.42`         | Override full Kiro User-Agent (honored only when carrying a newer `KiroIDE-<x.y.z>` tag)         |
+| `KIRO_IDE_VERSION`               | `1.7.2`                                      | Override Kiro IDE version (honored only when strictly newer than the built-in pin)               |
+| `KIRO_USER_AGENT`                | `aws-sdk-js/1.0.0 ... KiroIDE-1.7.2`         | Override full Kiro User-Agent (honored only when carrying a newer `KiroIDE-<x.y.z>` tag)         |
 | `KIRO_OAUTH_CLIENT_ID`           | `kiro-cli`                                    | Override the Kiro social device-code `clientId` (public id)                                      |
 | `KIRO_VERIFY_FULL_CRC`           | `false`                                       | Opt-in: full per-frame message CRC validation on the Kiro event stream (debug corrupted streams) |
 | `QODER_USER_AGENT`               | `Qoder-Cli`                                   | When Qoder CLI updates                                                                           |
@@ -817,6 +817,7 @@ Automatic model pricing data synchronization from external sources.
 
 | Variable                                       | Default                                | Source File                                                                        | Description                                                                                                 |
 | ---------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `OMNIROUTE_PROVIDER_METRICS_CACHE_TTL_MS` | `3000` in production, `0` otherwise | `src/lib/db/callLogStats.ts` | Provider metrics cache TTL in milliseconds. Nonpositive values disable caching. |
 | `OPENROUTER_CATALOG_TTL_MS`                    | `86400000` (24h)                       | `src/lib/catalog/openrouterCatalog.ts`                                             | OpenRouter model catalog cache TTL.                                                                         |
 | `MODEL_CATALOG_INCLUDE_NAMES`                  | `true`                                 | `src/shared/constants/featureFlagDefinitions.ts`                                   | Include display-friendly `name` fields in `/v1/models` responses. Disable for clients that expect IDs only. |
 | `NANOBANANA_POLL_TIMEOUT_MS`                   | `120000`                               | `open-sse/handlers/imageGeneration.ts`                                             | Max wait for NanoBanana image generation jobs.                                                              |

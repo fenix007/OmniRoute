@@ -966,16 +966,16 @@
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses=experimental",
-        "User-Agent": "codex-cli/0.174.0 (<OS>; <ARCH>)",
-        "Version": "0.174.0",
+        "User-Agent": "codex-cli/0.175.0 (<OS>; <ARCH>)",
+        "Version": "0.175.0",
         "X-Codex-Beta-Features": "responses_websockets"
       },
       "nonStream": {
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses=experimental",
-        "User-Agent": "codex-cli/0.174.0 (<OS>; <ARCH>)",
-        "Version": "0.174.0",
+        "User-Agent": "codex-cli/0.175.0 (<OS>; <ARCH>)",
+        "Version": "0.175.0",
         "X-Codex-Beta-Features": "responses_websockets"
       },
       "oauth": {
@@ -983,8 +983,8 @@
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses=experimental",
-        "User-Agent": "codex-cli/0.174.0 (<OS>; <ARCH>)",
-        "Version": "0.174.0",
+        "User-Agent": "codex-cli/0.175.0 (<OS>; <ARCH>)",
+        "Version": "0.175.0",
         "X-Codex-Beta-Features": "responses_websockets"
       }
     },
@@ -2425,25 +2425,25 @@
         "Accept": "text/event-stream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.6.42",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.2",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.6.42"
+        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.2"
       },
       "nonStream": {
         "Accept": "application/vnd.amazon.eventstream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.6.42",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.2",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.6.42"
+        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.2"
       },
       "oauth": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.6.42",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.2",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.6.42"
+        "X-Amz-User-Agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.2"
       }
     },
     "url": {

@@ -36,7 +36,7 @@ export const OAUTH_TEST_CONFIG: Record<string, OAuthTestConfig> = {
     extraHeaders: {
       "Content-Type": "application/json",
       originator: "codex_cli_rs",
-      "User-Agent": "codex_cli_rs/0.174.0",
+      "User-Agent": "codex_cli_rs/0.175.0",
     },
     // Minimal invalid body — triggers a fast 400 without consuming quota.
     body: JSON.stringify({ model: "gpt-5.3-codex", input: [], stream: false, store: false }),
@@ -124,6 +124,20 @@ export const OAUTH_TEST_CONFIG: Record<string, OAuthTestConfig> = {
   },
 };
 
+function getCodexProbeWorkspaceId(connection: {
+  provider: string;
+  providerSpecificData?: unknown;
+}): string | null {
+  const { provider, providerSpecificData } = connection;
+  if (provider !== "codex" || !providerSpecificData || typeof providerSpecificData !== "object") {
+    return null;
+  }
+  const workspaceId = (providerSpecificData as Record<string, unknown>).workspaceId;
+  return typeof workspaceId === "string" && workspaceId.trim().length > 0
+    ? workspaceId.trim()
+    : null;
+}
+
 /**
  * Check a stored OAuth access token against the provider API without refreshing
  * it, so a rotating single-use refresh token is never consumed. Returns null when
@@ -142,16 +156,8 @@ export async function probeOAuthAccessToken(
     [config.authHeader]: `${config.authPrefix || ""}${connection.accessToken}`,
     ...config.extraHeaders,
   };
-  if (
-    connection.provider === "codex" &&
-    connection.providerSpecificData &&
-    typeof connection.providerSpecificData === "object"
-  ) {
-    const workspaceId = (connection.providerSpecificData as Record<string, unknown>).workspaceId;
-    if (typeof workspaceId === "string" && workspaceId.trim().length > 0) {
-      headers["chatgpt-account-id"] = workspaceId.trim();
-    }
-  }
+  const workspaceId = getCodexProbeWorkspaceId(connection);
+  if (workspaceId) headers["chatgpt-account-id"] = workspaceId;
 
   const init: RequestInit = {
     method: config.method,

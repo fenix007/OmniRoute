@@ -1,0 +1,1 @@
+- Update Codex CLI identity to 0.175.0 and Kiro IDE identity to 1.7.2 for provider compatibility.

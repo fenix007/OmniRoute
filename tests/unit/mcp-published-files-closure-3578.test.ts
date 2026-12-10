@@ -110,8 +110,9 @@ test("#3578 every MCP-server source file is covered by package.json files", () =
 // no `__tests__` / `*.test.*` / `*.spec.*` file ships. It is the regression anchor for the
 // `!**/*.test.*` negations in package.json `files`.
 function packedFilePaths(): string[] {
-  // --dry-run writes no tarball; --json emits [{ files: [{ path }] }] on stdout.
-  const out = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+  // Inspect the tarball manifest without running prepare, which installs Git hooks
+  // and can write unrelated output before the JSON report.
+  const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,

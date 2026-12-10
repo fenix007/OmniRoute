@@ -44,7 +44,6 @@ import {
   parseModelsCatalogAllowlist,
   type CatalogKeyMetaLike,
 } from "./catalogAllowlist";
-import { getModelCatalogCacheVersion } from "@/lib/db/readCache";
 import { getCompatibleFallbackModels } from "@/lib/providers/managedAvailableModels";
 import { getOpenRouterCatalog } from "@/lib/catalog/openrouterCatalog";
 import { hasEligibleConnectionForModel } from "@/domain/connectionModelRules";
@@ -95,72 +94,24 @@ import { getModelCatalogAuthRejection, isCodexModelCatalogClient } from "./catal
 import { isFreeModel, providerHasFreeModels } from "@/shared/utils/freeModels";
 import { isCodexDiscoveryModelExcluded } from "@/shared/services/codexDiscoveryPolicy";
 
-// Public API of this module is preserved after the catalog helper extraction:
-// `isVisionModelId` (vision-detection-consistency.test.ts) and
-// `getCustomVisionCapabilityFields` (llm-selector-custom-vision-models.test.ts)
-// are still importable from here.
+import {
+  CATALOG_CACHE_TTL_MS,
+  catalogCache,
+  catalogInFlight,
+  dropCatalogCacheIfStateChanged,
+  noteCatalogBuilderRun,
+} from "./catalogCache";
+
+export { __resetCatalogBuilderRunsForTest, __getCatalogBuilderRunsForTest } from "./catalogCache";
+
 export { isVisionModelId } from "@/shared/constants/visionModels";
 export { getCustomVisionCapabilityFields };
-
-// #6408 — Concurrent GET /v1/models requests serialized (~1.2s each × N). The
-// per-request builder walks 8 registries + hits SQLite for connections, combos,
-// custom models, and aliases; under Next.js single-threaded App Router request
-// handling, N concurrent calls execute back-to-back and the Nth completes
-// N × single-request latency (linear staircase reproduced in the issue).
-//
-// Fix: coalesce identical concurrent requests onto a single in-flight promise,
-// then memoize the serialized body for a short window so a burst (SDK startup,
-// multi-tab dashboard poll) returns from cache. Auth-rejection paths are NOT
-// cached (they depend on live session state — dashboard cookies, API key).
-type CachedCatalog = {
-  body: string;
-  headers: Record<string, string>;
-  status: number;
-  expiresAt: number;
-};
-// The catalog is expensive to serialize and Codex cancels discovery after about
-// five seconds. Catalog-affecting writes bump `modelCatalogCacheVersion`, so a
-// longer TTL keeps routine refreshes fast without delaying model updates.
-const CATALOG_CACHE_TTL_MS = 60_000;
-const catalogCache = new Map<string, CachedCatalog>();
-const catalogInFlight = new Map<string, Promise<CachedCatalog>>();
-
-// Test hook — increments each time the full catalog builder runs. Used by
-// tests/unit/v1-models-concurrent-6408.test.ts to prove concurrent requests
-// share one execution. Not part of the public API; do not read from app code.
-let _catalogBuilderRuns = 0;
-export function __resetCatalogBuilderRunsForTest(): void {
-  _catalogBuilderRuns = 0;
-  catalogCache.clear();
-  catalogInFlight.clear();
-  lastSeenCatalogCacheVersion = getModelCatalogCacheVersion();
-}
-export function __getCatalogBuilderRunsForTest(): number {
-  return _catalogBuilderRuns;
-}
 
 function buildCatalogCacheKey(request: Request, keyScope: string): string {
   const url = new URL(request.url);
   const prefix = url.searchParams.get("prefix") || "";
   const isCodex = isCodexModelCatalogClient(request) ? "1" : "0";
   return `${prefix}|${isCodex}|${keyScope}|${getCatalogAllowlistCacheSignature()}`;
-}
-
-// Tracks the model-catalog cache version (src/lib/db/readCache.ts) as of the last
-// cache access. invalidateDbCache() bumps that version on every settings/connections/
-// combos/pricing write; when it moves on, every memoized entry here was built from
-// state that no longer holds, so drop them all rather than keying by version (which
-// would leak one Map entry per version forever instead of ever pruning old ones).
-let lastSeenCatalogCacheVersion = getModelCatalogCacheVersion();
-function dropCatalogCacheIfStateChanged(): void {
-  const currentVersion = getModelCatalogCacheVersion();
-  if (currentVersion === lastSeenCatalogCacheVersion) return;
-  lastSeenCatalogCacheVersion = currentVersion;
-  catalogCache.clear();
-  // Deliberately NOT clearing catalogInFlight: an in-flight build already reads live
-  // DB/settings state as of when it started, so letting it finish and populate the
-  // (now-current) cache entry is correct — clearing it would just force a redundant
-  // second builder run for requests that arrive mid-flight.
 }
 
 // Header sources here mix Title-Case keys (diagnosticHeaders, corsHeaders — plain
@@ -275,7 +226,7 @@ export async function getUnifiedModelsResponse(
 async function buildCatalogPayload(
   request: Request
 ): Promise<{ body: string; headers: Record<string, string>; status: number }> {
-  _catalogBuilderRuns++;
+  noteCatalogBuilderRun();
   const built = await buildUnifiedModelsResponseCore(request);
   const body = await built.text();
   const headers: Record<string, string> = {};
@@ -680,86 +631,86 @@ async function buildUnifiedModelsResponseCore(
     // #4235 Phase B: also advertise the curated `auto/<category>[:<tier>]` combos.
     // #6453: also advertise the `auto/<family>` combos (auto/glm, auto/minimax, ...).
     if (!isAutoCombosCatalogDisabled(catalogAllowlist)) {
-    for (const autoId of [
-      ...Object.keys(AUTO_TEMPLATE_VARIANTS),
-      ...AUTO_SUFFIX_VARIANTS,
-      ...AUTO_FAMILY_IDS,
-    ]) {
-      if (blockedProviders.has("auto") || listedIds.has(autoId)) continue; // #5192
-      // #6328 (follow-up to #6495 / #6512): REMOVE — not just hide — paid-tier
-      // auto/* ids (auto/pro-* + auto/*:pro) from the advertised catalog when the
-      // operator opts into hidePaidModels. The candidate-pool filter in
-      // virtualFactory (#6512) still gates request-time routing for the rest.
-      if (hidePaid && isPaidTierAutoId(autoId)) continue;
-      listedIds.add(autoId);
-      const baseAutoEntry = {
-        id: autoId,
-        object: "model",
-        created: timestamp,
-        owned_by: "combo",
-        permission: [],
-        root: autoId,
-        parent: null,
-      };
-      try {
-        const suffix = autoId.replace(/^auto\/?/, "");
-        const virtualCombo = await createBuiltinAutoCombo(autoId, suffix);
-        const contextLength = virtualCombo.advertisedContextLength || 128000;
-        const maxOutputTokens = virtualCombo.advertisedMaxOutputTokens || 8192;
-        models.push({
-          ...baseAutoEntry,
-          context_length: contextLength,
-          max_input_tokens: contextLength,
-          max_output_tokens: maxOutputTokens,
-          capabilities: {
-            tool_calling: true,
-            reasoning: true,
-            thinking: true,
-            temperature: true,
-          },
-        });
-      } catch (err) {
-        console.log(`[catalog] Could not materialize built-in auto model ${autoId}:`, err);
-        models.push(baseAutoEntry);
+      for (const autoId of [
+        ...Object.keys(AUTO_TEMPLATE_VARIANTS),
+        ...AUTO_SUFFIX_VARIANTS,
+        ...AUTO_FAMILY_IDS,
+      ]) {
+        if (blockedProviders.has("auto") || listedIds.has(autoId)) continue; // #5192
+        // #6328 (follow-up to #6495 / #6512): REMOVE — not just hide — paid-tier
+        // auto/* ids (auto/pro-* + auto/*:pro) from the advertised catalog when the
+        // operator opts into hidePaidModels. The candidate-pool filter in
+        // virtualFactory (#6512) still gates request-time routing for the rest.
+        if (hidePaid && isPaidTierAutoId(autoId)) continue;
+        listedIds.add(autoId);
+        const baseAutoEntry = {
+          id: autoId,
+          object: "model",
+          created: timestamp,
+          owned_by: "combo",
+          permission: [],
+          root: autoId,
+          parent: null,
+        };
+        try {
+          const suffix = autoId.replace(/^auto\/?/, "");
+          const virtualCombo = await createBuiltinAutoCombo(autoId, suffix);
+          const contextLength = virtualCombo.advertisedContextLength || 128000;
+          const maxOutputTokens = virtualCombo.advertisedMaxOutputTokens || 8192;
+          models.push({
+            ...baseAutoEntry,
+            context_length: contextLength,
+            max_input_tokens: contextLength,
+            max_output_tokens: maxOutputTokens,
+            capabilities: {
+              tool_calling: true,
+              reasoning: true,
+              thinking: true,
+              temperature: true,
+            },
+          });
+        } catch (err) {
+          console.log(`[catalog] Could not materialize built-in auto model ${autoId}:`, err);
+          models.push(baseAutoEntry);
+        }
       }
-    }
     }
 
     // Add combos first (they appear at the top) — only active ones
     if (isProviderAllowedInCatalog(catalogAllowlist, "combo")) {
-    for (const combo of combos) {
-      if (combo.isActive === false || combo.isHidden === true) continue;
-      if (typeof combo.name !== "string" || combo.name.length === 0) continue;
-      if (listedIds.has(combo.name)) continue; // #4164: don't shadow a built-in auto/* id
+      for (const combo of combos) {
+        if (combo.isActive === false || combo.isHidden === true) continue;
+        if (typeof combo.name !== "string" || combo.name.length === 0) continue;
+        if (listedIds.has(combo.name)) continue; // #4164: don't shadow a built-in auto/* id
 
-      // Skip combos whose any underlying target model is hidden
-      const comboTargets = resolveNestedComboTargets(
-        combo as Parameters<typeof resolveNestedComboTargets>[0],
-        combos as Parameters<typeof resolveNestedComboTargets>[1]
-      ) as ComboCatalogTarget[];
-      if (
-        comboTargets.some((target) => {
-          const resolved = getComboTargetModelId(target);
-          return resolved ? isModelHidden(resolved.providerId, resolved.modelId) : false;
-        })
-      ) {
-        continue;
+        // Skip combos whose any underlying target model is hidden
+        const comboTargets = resolveNestedComboTargets(
+          combo as Parameters<typeof resolveNestedComboTargets>[0],
+          combos as Parameters<typeof resolveNestedComboTargets>[1]
+        ) as ComboCatalogTarget[];
+        if (
+          comboTargets.some((target) => {
+            const resolved = getComboTargetModelId(target);
+            return resolved ? isModelHidden(resolved.providerId, resolved.modelId) : false;
+          })
+        ) {
+          continue;
+        }
+
+        const comboMetadata = buildComboCatalogMetadata(combo, combos);
+
+        listedIds.add(combo.name);
+        models.push({
+          id: combo.name,
+          object: "model",
+          created: timestamp,
+          owned_by: "combo",
+          permission: [],
+          root: combo.name,
+          parent: null,
+          ...comboMetadata,
+        });
       }
-
-      const comboMetadata = buildComboCatalogMetadata(combo, combos);
-
-      listedIds.add(combo.name);
-      models.push({
-        id: combo.name,
-        object: "model",
-        created: timestamp,
-        owned_by: "combo",
-        permission: [],
-        root: combo.name,
-        parent: null,
-        ...comboMetadata,
-      });
-    }
     }
 
     let syncedModelsByProvider: Record<string, SyncedAvailableModel[]> = {};
@@ -841,32 +792,32 @@ async function buildUnifiedModelsResponseCore(
     }
 
     if (isProviderAllowedInCatalog(catalogAllowlist, "codex", "cx")) {
-    for (const modelId of CODEX_NATIVE_UNPREFIXED_MODELS) {
-      if (!providerSupportsModel("codex", modelId)) continue;
-      if (isModelHidden("codex", modelId)) continue;
+      for (const modelId of CODEX_NATIVE_UNPREFIXED_MODELS) {
+        if (!providerSupportsModel("codex", modelId)) continue;
+        if (isModelHidden("codex", modelId)) continue;
 
-      const alias = providerIdToAlias.codex || "cx";
-      const aliasId = `${alias}/${modelId}`;
-      const providerIdModel = `codex/${modelId}`;
-      const entries = [
-        { id: aliasId, parent: null },
-        { id: providerIdModel, parent: aliasId },
-        { id: modelId, parent: providerIdModel },
-      ];
+        const alias = providerIdToAlias.codex || "cx";
+        const aliasId = `${alias}/${modelId}`;
+        const providerIdModel = `codex/${modelId}`;
+        const entries = [
+          { id: aliasId, parent: null },
+          { id: providerIdModel, parent: aliasId },
+          { id: modelId, parent: providerIdModel },
+        ];
 
-      for (const entry of entries) {
-        if (models.some((existingModel) => existingModel.id === entry.id)) continue;
-        models.push({
-          id: entry.id,
-          object: "model",
-          created: timestamp,
-          owned_by: "codex",
-          permission: [],
-          root: modelId,
-          parent: entry.parent,
-        });
+        for (const entry of entries) {
+          if (models.some((existingModel) => existingModel.id === entry.id)) continue;
+          models.push({
+            id: entry.id,
+            object: "model",
+            created: timestamp,
+            owned_by: "codex",
+            permission: [],
+            root: modelId,
+            parent: entry.parent,
+          });
+        }
       }
-    }
     }
 
     try {

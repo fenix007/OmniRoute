@@ -10,19 +10,13 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 const core = await import("../../src/lib/db/core.ts");
 const providersDb = await import("../../src/lib/db/providers.ts");
-const {
-  refreshCodexToken,
-  isUnrecoverableRefreshError,
-  _clearRejectedCodexRefreshTokens,
-} = await import("../../open-sse/services/tokenRefresh.ts");
-const {
-  buildUnrecoverableRefreshCredentialsUpdate,
-  scheduleCodexBackgroundUnauthorizedRecovery,
-} = await import("../../open-sse/handlers/chatCore/codexAuthFailure.ts");
+const { refreshCodexToken, isUnrecoverableRefreshError, _clearRejectedCodexRefreshTokens } =
+  await import("../../open-sse/services/tokenRefresh.ts");
+const { buildUnrecoverableRefreshCredentialsUpdate, scheduleCodexBackgroundUnauthorizedRecovery } =
+  await import("../../open-sse/handlers/chatCore/codexAuthFailure.ts");
 const { checkConnection } = await import("../../src/lib/tokenHealthCheck.ts");
-const { probeOAuthAccessToken, OAUTH_TEST_CONFIG } = await import(
-  "../../src/lib/providers/oauthTestConfig.ts"
-);
+const { probeOAuthAccessToken, OAUTH_TEST_CONFIG } =
+  await import("../../src/lib/providers/oauthTestConfig.ts");
 const { syncAllProviderLimits } = await import("../../src/lib/usage/providerLimits.ts");
 
 const originalFetch = globalThis.fetch;
@@ -234,7 +228,7 @@ test("buildUnrecoverableRefreshCredentialsUpdate preserves specific refresh erro
 
 test("oauthTestConfig sends current Codex CLI originator, User-Agent, and chatgpt-account-id", async () => {
   assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.originator, "codex_cli_rs");
-  assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.["User-Agent"], "codex_cli_rs/0.174.0");
+  assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.["User-Agent"], "codex_cli_rs/0.175.0");
 
   let capturedHeaders: Record<string, string> = {};
   globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -307,9 +301,15 @@ test("checkConnection probes inactive system-expired Codex connections and resto
 
   assert.equal(probeCalls, 1, "only the system-expired recoverable account should be probed");
 
-  const updatedSystem = await providersDb.getProviderConnectionById((systemExpired as { id: string }).id);
-  const updatedManual = await providersDb.getProviderConnectionById((manuallyDisabled as { id: string }).id);
-  const updatedDead = await providersDb.getProviderConnectionById((confirmedDead as { id: string }).id);
+  const updatedSystem = await providersDb.getProviderConnectionById(
+    (systemExpired as { id: string }).id
+  );
+  const updatedManual = await providersDb.getProviderConnectionById(
+    (manuallyDisabled as { id: string }).id
+  );
+  const updatedDead = await providersDb.getProviderConnectionById(
+    (confirmedDead as { id: string }).id
+  );
 
   assert.equal(updatedSystem?.testStatus, "active");
   assert.equal(updatedSystem?.isActive, true);
@@ -365,10 +365,10 @@ test("syncAllProviderLimits runs one serialized unauthorized_recovery refresh on
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
-      return new Response(
-        JSON.stringify({ error: { code: "refresh_token_invalidated" } }),
-        { status: 400, headers: { "content-type": "application/json" } }
-      );
+      return new Response(JSON.stringify({ error: { code: "refresh_token_invalidated" } }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
     }
     if (target.includes("/wham/usage")) {
       const auth = ((init?.headers ?? {}) as Record<string, string>).Authorization;
@@ -395,13 +395,17 @@ test("syncAllProviderLimits runs one serialized unauthorized_recovery refresh on
 
     assert.deepEqual(refreshReasons, ["unauthorized_recovery", "unauthorized_recovery"]);
 
-    const updatedRecovered = await providersDb.getProviderConnectionById((recoveredConn as { id: string }).id);
+    const updatedRecovered = await providersDb.getProviderConnectionById(
+      (recoveredConn as { id: string }).id
+    );
     assert.equal(updatedRecovered?.accessToken, "fresh-at-from-usage");
     assert.equal(updatedRecovered?.refreshToken, "rt-recover-2");
     assert.equal(updatedRecovered?.testStatus, "active");
     assert.equal(updatedRecovered?.isActive, true);
 
-    const updatedDead = await providersDb.getProviderConnectionById((deadConn as { id: string }).id);
+    const updatedDead = await providersDb.getProviderConnectionById(
+      (deadConn as { id: string }).id
+    );
     assert.equal(updatedDead?.testStatus, "expired");
     assert.equal(updatedDead?.isActive, false);
     assert.equal(updatedDead?.lastErrorType, "unrecoverable_refresh_error");

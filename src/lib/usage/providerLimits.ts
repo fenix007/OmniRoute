@@ -222,6 +222,15 @@ function skippedQuotaUsage(connection: ProviderConnectionLike): JsonRecord {
   };
 }
 
+type QuotaRefreshResult = JsonRecord & {
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
+  expiresAt?: string;
+  copilotToken?: string;
+  copilotTokenExpiresAt?: string;
+};
+
 export async function refreshAndUpdateCredentials(
   connection: ProviderConnectionLike,
   opts: {
@@ -274,19 +283,18 @@ export async function refreshAndUpdateCredentials(
       return null;
     }
     return executor.refreshCredentials(credentials, console);
-  })) as
-    | (JsonRecord & {
-        accessToken?: string;
-        refreshToken?: string;
-        expiresIn?: number;
-        expiresAt?: string;
-        copilotToken?: string;
-        copilotTokenExpiresAt?: string;
-      })
-    | null;
+  })) as QuotaRefreshResult | null;
 
   if (skippedConnection) return { connection: skippedConnection, refreshed: false };
 
+  return persistQuotaRefreshResult(connection, refreshResult, opts.force === true);
+}
+
+async function persistQuotaRefreshResult(
+  connection: ProviderConnectionLike,
+  refreshResult: QuotaRefreshResult | null,
+  forceUnauthorized: boolean
+) {
   if (
     isUnrecoverableRefreshError(refreshResult) &&
     new Set(["invalid_client", "unauthorized_client", "invalid_scope"]).has(
@@ -300,10 +308,10 @@ export async function refreshAndUpdateCredentials(
 
   if (isUnrecoverableRefreshError(refreshResult)) {
     return handleRejectedQuotaRefresh(connection, {
-      forceUnauthorized: opts.force === true,
+      forceUnauthorized: forceUnauthorized,
       errorCode:
         typeof (refreshResult as { code?: unknown })?.code === "string"
-          ? ((refreshResult as { code: string }).code)
+          ? (refreshResult as { code: string }).code
           : undefined,
     });
   }

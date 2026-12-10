@@ -71,7 +71,9 @@ test("token refresh dedupe key avoids collision for same-prefix tokens", async (
   const requests = [];
 
   globalThis.fetch = async (_url, options = {}) => {
-    const refreshToken = options.body?.get?.("refresh_token") || "unknown";
+    assert.equal(typeof options.body, "string", "Codex refresh uses a JSON body");
+    const { refresh_token: refreshToken } = JSON.parse(String(options.body));
+    assert.equal(typeof refreshToken, "string");
     requests.push(refreshToken);
     return new Response(
       JSON.stringify({

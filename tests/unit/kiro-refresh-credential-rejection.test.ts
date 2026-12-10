@@ -191,7 +191,6 @@ test("terminal rejection preserves a still-valid access token and suppresses ano
   const conn = await connection({ expiresAt: expiry, tokenExpiresAt: expiry });
   const result = await limits.refreshAndUpdateCredentials(conn as never, {
     allowRotatingRefresh: true,
-    force: true,
   });
   assert.equal(result.refreshed, false);
   assert.equal(result.reauthRequired, true);
@@ -328,7 +327,6 @@ test("usable quota from a valid access token cannot clear a rejected-refresh war
   const conn = await connection({ expiresAt: expiry, tokenExpiresAt: expiry });
   const rejected = await limits.refreshAndUpdateCredentials(conn as never, {
     allowRotatingRefresh: true,
-    force: true,
   });
   const usage = { quotas: { monthly: { remaining: 25 } } };
   const recovered = await limits.maybeClearRecoveredQuotaState(rejected.connection as never, usage);

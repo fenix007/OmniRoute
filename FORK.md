@@ -1930,3 +1930,39 @@ headers and overrides, and the provider translation snapshots.
 - Record provider circuit-breaker failures (`recordProviderFailure` guarded by `shouldRecordProviderBreakerFailure`) in `open-sse/services/combo.ts` (both priority and round-robin loops) when a target fails quality validation with `streaming upstream error` and the next target is on a different provider, preventing repeated traffic from hammering an overloaded provider without breaker engagement.
 - Sanitize stored item references (`sanitizeStatelessResponsesStoredItemRefs` in `open-sse/executors/codex/storedItemReferences.ts`, wired into `open-sse/executors/default.ts`) for OpenAI / OpenAI-compatible / Azure / OCI Responses API requests: strip `rs_*`/`fc_*`/`resp_*`/`msg_*` IDs and drop `reasoning`/`item_reference` items when `store === false`, and strip OmniRoute-synthesized cross-provider `^(rs|fc|msg)_resp_` IDs even when `store` is omitted/true so Codex → OpenAI Responses fallbacks no longer fail with HTTP 404 (`Items are not persisted when store is set to false`) and cool down the OpenAI connection.
 - Regression coverage: `tests/unit/combo-streaming-error-fallback-resilience.test.ts`.
+
+## Codex CLI and Kiro IDE identity alignment — 2026-12-10
+
+- **Codex CLI** `0.174.0` → `0.175.0`, verified against npm `latest` and the
+  [stable Codex release](https://github.com/openai/codex/releases/tag/rust-v0.175.0).
+  Align HTTP, WebSocket, discovery and OAuth probe identity, the compatible-provider
+  preset, and the optional Docker CLI stage.
+- **Kiro IDE** `1.6.42` → `1.7.2`, verified against the
+  [official IDE changelog](https://kiro.dev/changelog/ide/). The existing shared
+  identity helper supplies the new headers for streaming, model discovery and
+  usage queries. Keep the existing override and version-gate handling.
+  [OmniRoute #19626](https://github.com/cheaper-inference/OmniRoute/pull/19626)
+  was open at `716472d57f0af8891bb3113688e8f87eb591c2cf` on December 10.
+  Its account-profile and discovery changes are outside this version update.
+
+The identity tests and provider translation golden cover the wire headers and
+newer-only Kiro overrides. Claude Code remains aligned with npm `latest` at
+`2.1.337`.
+
+### Local quality-gate repairs
+
+The preceding stable head, `82ec552b6170f1a096ab7d6395355cc663d92a47`, exceeds
+the frozen file-size and complexity limits. Extract existing helpers for Codex
+refresh, compatible headers, catalog caching, token health, and stream cleanup.
+Keep refresh outcomes, cooldowns, header validation, and stream termination
+behavior. Split the two existing no-auth catalog cases into their own suite and
+register the existing combo streaming suite in the mutation test collector.
+Document the provider metrics cache TTL in the environment contract.
+
+Update the Codex refresh and Kiro quota fixtures to exercise the existing JSON
+refresh and proactive-versus-reactive paths. The MCP dry-run packaging test
+inspects the file manifest without running the hook installation lifecycle.
+Tighten the coverage floors in `config/quality/quality-baseline.json` via
+`npm run quality:ratchet -- --update` (12 coverage metrics raised to measured
+values; `--require-tighten` passes). The file-size and complexity thresholds
+and license policy are unchanged.

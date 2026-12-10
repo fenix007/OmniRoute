@@ -52,6 +52,20 @@ export function quotaRefreshCredentials(
   };
 }
 
+function canKeepQuotaAccessToken(
+  connection: ProviderConnectionLike,
+  forceUnauthorized?: boolean
+): boolean {
+  // A reactive 401 confirms rejection regardless of the token's nominal TTL.
+  const expiry = Date.parse(connection.tokenExpiresAt || connection.expiresAt || "");
+  return (
+    !forceUnauthorized &&
+    Boolean(connection.accessToken) &&
+    Number.isFinite(expiry) &&
+    expiry > Date.now()
+  );
+}
+
 export async function handleRejectedQuotaRefresh(
   connection: ProviderConnectionLike,
   opts: { forceUnauthorized?: boolean; errorCode?: string } = {}
@@ -65,20 +79,11 @@ export async function handleRejectedQuotaRefresh(
   if (quotaRefreshSnapshotChanged(latest, connection)) {
     return { connection: latest, refreshed: false };
   }
-  const current = latest || connection;
-  const expiry = Date.parse(current.tokenExpiresAt || current.expiresAt || "");
-  // If we refreshed reactively AFTER /wham/usage returned 401, we already know
-  // the current access token is rejected upstream regardless of its nominal TTL.
-  const accessTokenStillValid =
-    !opts.forceUnauthorized &&
-    Boolean(current.accessToken) &&
-    Number.isFinite(expiry) &&
-    expiry > Date.now();
+  const current = latest;
+  const accessTokenStillValid = canKeepQuotaAccessToken(current, opts.forceUnauthorized);
   const errorCode =
-    typeof opts.errorCode === "string" && opts.errorCode.trim().length > 0
-      ? opts.errorCode.trim()
-      : "unrecoverable_refresh_error";
-  if (latest?.updatedAt) {
+    (typeof opts.errorCode === "string" && opts.errorCode.trim()) || "unrecoverable_refresh_error";
+  if (latest.updatedAt) {
     const applied = markConnectionRefreshRejectedIfUnchanged(
       connection.id,
       latest.updatedAt,

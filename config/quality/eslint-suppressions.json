@@ -1554,7 +1554,7 @@
   },
   "tests/unit/models-catalog-route.test.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 79
+      "count": 75
     }
   },
   "tests/unit/modelsDevSync-extended.test.ts": {

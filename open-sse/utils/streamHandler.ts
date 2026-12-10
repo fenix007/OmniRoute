@@ -1,3 +1,4 @@
+import { formatStreamCancelReason } from "./streamCancelReason.ts";
 import { getStreamErrorStatusMapping } from "./streamErrorStatus.ts";
 import { trackPendingRequest } from "@/lib/usageDb";
 import { finalizePendingRequestById, type PendingRequestMetadata } from "@/lib/usage/usageHistory";
@@ -6,6 +7,8 @@ import { FORMATS } from "../translator/formats.ts";
 import { PENDING_REQUEST_CLEARED_MARKER } from "./stream.ts";
 import { createStreamTerminalGate } from "./streamTerminalGuard.ts";
 import { extractQualityRejectionCancelReason } from "../services/combo/validateQuality.ts";
+
+export { formatStreamCancelReason } from "./streamCancelReason.ts";
 
 // Stream handler with disconnect detection - shared for all providers
 
@@ -184,6 +187,14 @@ function isClientTerminalSseFrame(frame: string, clientResponseFormat?: string |
  * @param {string} options.model - Model name
  */
 /** @param {StreamControllerOptions} options */
+function wasPendingRequestAlreadyCleared(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === "object" &&
+    (error as Record<string, unknown>)[PENDING_REQUEST_CLEARED_MARKER] === true
+  );
+}
+
 export function createStreamController({
   onDisconnect,
   onError,
@@ -213,12 +224,7 @@ export function createStreamController({
 
   const clearPendingRequest = (error?: unknown, metadata: PendingRequestMetadata = {}) => {
     if (pendingRequestCleared) return;
-    if (
-      !pendingRequestId &&
-      error &&
-      typeof error === "object" &&
-      (error as Record<string, unknown>)[PENDING_REQUEST_CLEARED_MARKER] === true
-    ) {
+    if (!pendingRequestId && wasPendingRequestAlreadyCleared(error)) {
       pendingRequestCleared = true;
       return;
     }
@@ -471,23 +477,6 @@ export function createNoopAbortWritable(): {
   return { getWriter: () => ({ abort: () => Promise.resolve() }) };
 }
 
-export function formatStreamCancelReason(reason: unknown): string {
-  if (Array.isArray(reason)) {
-    const parts = reason
-      .map((entry) => formatStreamCancelReason(entry))
-      .filter((part) => part && part !== "cancelled");
-    return parts.length > 0 ? parts.join(", ") : "cancelled";
-  }
-  if (typeof reason === "string") {
-    const trimmed = reason.trim();
-    return trimmed || "cancelled";
-  }
-  if (reason instanceof Error && reason.message) {
-    return reason.message;
-  }
-  return "cancelled";
-}
-
 /**
  * Create transform stream with disconnect detection
  * Wraps existing transform stream and adds abort capability
@@ -705,6 +694,20 @@ export function pipeWithDisconnect(
     );
   }
 
+  const { upstreamTap, wrappedController } = createUpstreamStallWatchdog(
+    streamController,
+    stallTimeoutMs
+  );
+  const transformedBody = providerResponse.body
+    .pipeThrough(upstreamTap)
+    .pipeThrough(transformStream);
+  return createDisconnectAwareStream(
+    { readable: transformedBody, writable: createNoopAbortWritable() },
+    wrappedController
+  );
+}
+
+function createUpstreamStallWatchdog(streamController: StreamController, stallTimeoutMs: number) {
   let stallTimer: ReturnType<typeof setTimeout> | null = null;
   // Captured on the upstream tap's `start`, used by the watchdog to error the
   // pipeline so the downstream reader unblocks and emits a clean SSE error
@@ -792,11 +795,5 @@ export function pipeWithDisconnect(
     },
   });
 
-  const transformedBody = providerResponse.body
-    .pipeThrough(upstreamTap)
-    .pipeThrough(transformStream);
-  return createDisconnectAwareStream(
-    { readable: transformedBody, writable: createNoopAbortWritable() },
-    wrappedController
-  );
+  return { upstreamTap, wrappedController };
 }

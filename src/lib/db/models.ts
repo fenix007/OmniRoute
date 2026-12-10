@@ -789,6 +789,23 @@ export function getModelIsHidden(providerId: string, modelId: string): boolean {
   return Boolean(co?.isHidden);
 }
 
+function updateHiddenModelSet(
+  result: Map<string, Set<string>>,
+  providerId: string,
+  namespace: string,
+  entry: { id: string; isHidden?: unknown }
+): void {
+  if (namespace === "customModels" && !Object.prototype.hasOwnProperty.call(entry, "isHidden")) {
+    return;
+  }
+  if (entry.isHidden) {
+    if (!result.has(providerId)) result.set(providerId, new Set());
+    result.get(providerId)!.add(entry.id);
+  } else if (namespace === "customModels") {
+    result.get(providerId)?.delete(entry.id);
+  }
+}
+
 /**
  * Get a map of provider ID → set of hidden model IDs from all modelCompatOverrides
  * and customModels. Used by auto-combo candidate building to skip user-hidden models.
@@ -815,18 +832,7 @@ export function getHiddenModelsByProvider(): Map<string, Set<string>> {
         if (!entry || typeof entry !== "object") continue;
         const modelId = entry.id;
         if (typeof modelId !== "string" || modelId.length === 0) continue;
-        if (row.namespace === "customModels") {
-          if (!Object.prototype.hasOwnProperty.call(entry, "isHidden")) continue;
-          if (entry.isHidden) {
-            if (!result.has(row.key)) result.set(row.key, new Set());
-            result.get(row.key)!.add(modelId);
-          } else {
-            result.get(row.key)?.delete(modelId);
-          }
-        } else if (entry.isHidden) {
-          if (!result.has(row.key)) result.set(row.key, new Set());
-          result.get(row.key)!.add(modelId);
-        }
+        updateHiddenModelSet(result, row.key, row.namespace, entry);
       }
     } catch {
       // Skip malformed entries

@@ -97,28 +97,27 @@ export function sanitizeStatelessResponsesStoredItemRefs<T extends Record<string
   let mutated = false;
   const filtered: unknown[] = [];
   for (const item of body.input) {
-    if (typeof item === "string" && SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(item)) {
-      mutated = true;
-      continue;
-    }
-    if (item && typeof item === "object" && !Array.isArray(item)) {
-      const record = item as Record<string, unknown>;
-      if (
-        typeof record.id === "string" &&
-        SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(record.id)
-      ) {
-        mutated = true;
-        if (isDiscardedStoredItem(record)) {
-          continue;
-        }
-        const { id: _dropped, ...rest } = record;
-        filtered.push(rest);
-        continue;
-      }
-    }
-    filtered.push(item);
+    const cleaned = stripSyntheticStoredItem(item);
+    mutated ||= !Object.is(cleaned, item);
+    if (cleaned !== DISCARDED_STORED_ITEM) filtered.push(cleaned);
   }
 
   if (!mutated) return body;
   return { ...body, input: filtered };
+}
+
+const DISCARDED_STORED_ITEM = Symbol("discarded stored item");
+
+function stripSyntheticStoredItem(item: unknown): unknown {
+  if (typeof item === "string" && SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(item)) {
+    return DISCARDED_STORED_ITEM;
+  }
+  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+  const record = item as Record<string, unknown>;
+  if (typeof record.id !== "string" || !SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(record.id)) {
+    return item;
+  }
+  if (isDiscardedStoredItem(record)) return DISCARDED_STORED_ITEM;
+  const { id: _dropped, ...rest } = record;
+  return rest;
 }

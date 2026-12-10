@@ -10,7 +10,7 @@
  *   "This version of Kiro is no longer supported. Please update to the latest version of Kiro to continue."
  */
 
-export const KIRO_IDE_VERSION_PIN = "1.6.42";
+export const KIRO_IDE_VERSION_PIN = "1.7.2";
 export const KIRO_VERSION_GATE_TEXT = "This version of Kiro is no longer supported";
 
 const KIRO_SDK_VERSION = "1.0.0";

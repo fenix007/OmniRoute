@@ -33,7 +33,10 @@ export function createQualityRejectionCancelReason(args: {
   code?: string;
 }): QualityRejectionCancelReason {
   const status =
-    typeof args.status === "number" && Number.isFinite(args.status) && args.status >= 400 && args.status <= 599
+    typeof args.status === "number" &&
+    Number.isFinite(args.status) &&
+    args.status >= 400 &&
+    args.status <= 599
       ? Math.trunc(args.status)
       : 502;
   const message =
@@ -94,15 +97,13 @@ function resolveStructuredStreamErrorStatus(
     }
   }
   const haystack = `${code} ${message}`.toLowerCase();
-  if (
-    haystack.includes("rate_limit") ||
-    haystack.includes("too_many_requests") ||
-    haystack.includes("quota_exceeded") ||
-    haystack.includes("limit has been reached")
-  ) {
-    return 429;
-  }
-  return 502;
+  const rateLimitMarkers = [
+    "rate_limit",
+    "too_many_requests",
+    "quota_exceeded",
+    "limit has been reached",
+  ];
+  return rateLimitMarkers.some((marker) => haystack.includes(marker)) ? 429 : 502;
 }
 
 export function toRetryAfterDisplayValue(value: ComboRetryAfter): string | Date {
