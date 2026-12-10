@@ -194,6 +194,64 @@ export function evictSessionAffinityOnComboTimeout(
   }
 }
 
+/** Inputs the streaming-error affinity eviction needs from `onStreamFailure`. */
+export interface StreamFailureAffinityEvictionParams {
+  sessionKey?: string | null;
+  provider: string;
+  connectionId?: string | null;
+  status?: number | null;
+  code?: string | null;
+}
+
+/**
+ * Evict a session's sticky account pin when an upstream SSE error (e.g. Codex
+ * `response.failed` 502 overload or 429) terminates the stream.
+ *
+ * Unlike synchronous HTTP errors, an upstream SSE error arrives after HTTP 200
+ * headers were already returned to `chat.ts`, bypassing `chat.ts`'s failover
+ * loop and its #6219 affinity eviction. Without eviction here, a degraded
+ * account whose short 502 cooldown expires before the next turn stays pinned
+ * for the full session TTL.
+ *
+ * Client disconnects (499 / `client_disconnected`) and caller-side 4xx errors
+ * (other than 401/403/429) leave the pin intact. Connection-matched and
+ * best-effort: never touches a pin pointing at a different healthy account.
+ */
+export function evictSessionAffinityOnStreamFailure(
+  params: StreamFailureAffinityEvictionParams
+): boolean {
+  const { sessionKey, provider, connectionId, status, code } = params;
+  if (!sessionKey || !provider || !connectionId) return false;
+  if (status === 499 || code === "client_disconnected") return false;
+  if (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 403 &&
+    status !== 429
+  ) {
+    return false;
+  }
+
+  try {
+    const evicted = evictSessionAccountAffinityForConnection(sessionKey, provider, connectionId);
+    if (evicted) {
+      log.warn(
+        "AUTH",
+        `session_key=${formatSessionKeyForLog(sessionKey)} pin on ${connectionId.slice(
+          0,
+          8
+        )} evicted — ${provider} streaming upstream error (${status ?? "unknown"})`
+      );
+    }
+    return evicted;
+  } catch {
+    // Best-effort: a failed eviction must never break stream error finalization.
+    return false;
+  }
+}
+
 /** Subset of credential-selection options the pin resolution consults. */
 export interface AffinityPinOptions {
   sessionKey?: string | null;

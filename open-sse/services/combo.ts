@@ -30,6 +30,7 @@ import {
 } from "../utils/error.ts";
 import type { ComboDiagnostics } from "../utils/error.ts";
 import { buildTargetTimeoutRunner } from "./combo/targetTimeoutRunner.ts";
+import { dispatchTargetWithQuality } from "./combo/codexStreamErrorRetry.ts";
 import { recordComboRequest, recordComboShadowRequest, getComboMetrics } from "./comboMetrics.ts";
 import {
   resolveComboConfig,
@@ -117,11 +118,7 @@ import {
   recordStickyWeightedSuccess,
   resolveComboStickyRoundRobinLimit,
 } from "./combo/rrState.ts";
-import {
-  validateResponseQuality,
-  releaseQualityClone,
-  toRetryAfterDisplayValue,
-} from "./combo/validateQuality.ts";
+import { validateResponseQuality, toRetryAfterDisplayValue } from "./combo/validateQuality.ts";
 import { resolveComboCooldownWaitDecision } from "./combo/comboCooldownRetry.ts";
 import {
   computeClosestRetryAfter,
@@ -738,6 +735,8 @@ export async function handleComboChat({
     log,
   });
 
+  const retriedCodexStreamTargets = new Set<string>();
+
   // Route to pinned model if context caching specifies one (Fix #679)
   if (pinnedModel) {
     // The pin is read from session_model_history (a PRIOR turn) and may name a
@@ -769,32 +768,30 @@ export async function handleComboChat({
         "COMBO",
         `Bypassing strategy — routing directly to pinned context model: ${pinnedModel}`
       );
-      let pinnedResult: Response | null = null;
+      let pinnedDispatched: Awaited<ReturnType<typeof dispatchTargetWithQuality>> | null = null;
       try {
-        pinnedResult = await handleSingleModelWithTimeout(body, pinnedModel, {
-          modelPinned: true,
-        } as SingleModelTarget);
+        pinnedDispatched = await dispatchTargetWithQuality({
+          handleSingleModel: handleSingleModelWithTimeout,
+          attemptBody: body,
+          modelStr: pinnedModel,
+          target: { modelPinned: true } as SingleModelTarget,
+          provider: pinnedModel.split("/")[0],
+          clientRequestedStream,
+          responseValidation: config.responseValidation,
+          signal,
+          log,
+          retriedTargets: retriedCodexStreamTargets,
+        });
       } catch (pinErr) {
         log.warn(
           "COMBO",
           `Pinned model ${pinnedModel} threw error: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}, falling through to combo retry/fallback`
         );
       }
-      if (pinnedResult) {
+      if (pinnedDispatched) {
+        const pinnedResult = pinnedDispatched.response;
         if (pinnedResult.ok) {
-          let pinnedClone: Response;
-          try {
-            pinnedClone = pinnedResult.clone();
-          } catch {
-            pinnedClone = pinnedResult;
-          }
-          const pinnedQuality = await validateResponseQuality(
-            pinnedClone,
-            clientRequestedStream,
-            log,
-            config.responseValidation
-          );
-          releaseQualityClone(pinnedClone, pinnedResult, pinnedQuality);
+          const pinnedQuality = pinnedDispatched.quality!;
           if (pinnedQuality.valid) return pinnedResult;
           log.warn(
             "COMBO",
@@ -1716,36 +1713,29 @@ export async function handleComboChat({
               }
             }
           }
-          const result = await handleSingleModelWithTimeout(attemptBody, modelStr, {
-            ...targetForAttempt,
-            effectiveComboStrategy: strategy,
-            failoverBeforeRetry: config.failoverBeforeRetry,
+          const dispatched = await dispatchTargetWithQuality({
+            handleSingleModel: handleSingleModelWithTimeout,
+            attemptBody,
+            modelStr,
+            target: {
+              ...targetForAttempt,
+              effectiveComboStrategy: strategy,
+              failoverBeforeRetry: config.failoverBeforeRetry,
+            },
+            provider,
+            clientRequestedStream,
+            responseValidation: config.responseValidation,
+            signal,
+            log,
+            retriedTargets: retriedCodexStreamTargets,
           });
+          const result = dispatched.response;
 
           // Success — validate response quality before returning
           if (result.ok) {
-            const selectedConnectionId =
-              result.headers?.get("X-OmniRoute-Selected-Connection-Id") ||
-              result.headers?.get("x-omniroute-selected-connection-id") ||
-              undefined;
-            const effectiveConnectionId = selectedConnectionId || target.connectionId || "";
-
-            // Clone BEFORE quality check — validateResponseQuality reads the body
-            // via getReader() which locks the stream. The clone's body is consumed
-            // by the quality check; the original stays unlocked for piping.
-            let qualityClone: Response;
-            try {
-              qualityClone = result.clone();
-            } catch {
-              qualityClone = result;
-            }
-            const quality = await validateResponseQuality(
-              qualityClone,
-              clientRequestedStream,
-              log,
-              config.responseValidation
-            );
-            releaseQualityClone(qualityClone, result, quality);
+            const effectiveConnectionId =
+              dispatched.selectedConnectionId || target.connectionId || "";
+            const quality = dispatched.quality!;
             if (quality.terminalResponse) return { ok: false, response: quality.terminalResponse };
             if (!quality.valid) {
               log.warn(
@@ -2799,6 +2789,7 @@ async function handleRoundRobinCombo({
   const exhaustedProviders = new Set<string>();
   const exhaustedConnections = new Set<string>();
   const transientRateLimitedProviders = new Set<string>();
+  const retriedCodexStreamTargets = new Set<string>();
 
   // Try each model starting from the round-robin target
   for (let offset = 0; offset < modelCount; offset++) {
@@ -2924,27 +2915,27 @@ async function handleRoundRobinCombo({
           }
         }
 
-        const result = await handleSingleModel(attemptBody, modelStr, {
-          ...targetForAttempt,
-          effectiveComboStrategy: "round-robin",
-          failoverBeforeRetry: config.failoverBeforeRetry,
+        const dispatched = await dispatchTargetWithQuality({
+          handleSingleModel,
+          attemptBody,
+          modelStr,
+          target: {
+            ...targetForAttempt,
+            effectiveComboStrategy: "round-robin",
+            failoverBeforeRetry: config.failoverBeforeRetry,
+          },
+          provider,
+          clientRequestedStream,
+          responseValidation: config.responseValidation,
+          signal,
+          log,
+          retriedTargets: retriedCodexStreamTargets,
         });
+        const result = dispatched.response;
 
         // Success — validate response quality before returning
         if (result.ok) {
-          let rrClone: Response;
-          try {
-            rrClone = result.clone();
-          } catch {
-            rrClone = result;
-          }
-          const quality = await validateResponseQuality(
-            rrClone,
-            clientRequestedStream,
-            log,
-            config.responseValidation
-          );
-          releaseQualityClone(rrClone, result, quality);
+          const quality = dispatched.quality!;
           if (quality.terminalResponse) return quality.terminalResponse;
           if (!quality.valid) {
             log.warn(
@@ -2954,11 +2945,8 @@ async function handleRoundRobinCombo({
             // #6692: same rationale as handleComboChat's quality-fail branch —
             // a quality-rejected 200 never marks the connection row unhealthy,
             // so release the sticky pin here rather than on the next turn.
-            const rrSelectedConnectionId =
-              result.headers?.get("X-OmniRoute-Selected-Connection-Id") ||
-              result.headers?.get("x-omniroute-selected-connection-id") ||
-              undefined;
-            const rrEffectiveConnectionId = rrSelectedConnectionId || target.connectionId || "";
+            const rrEffectiveConnectionId =
+              dispatched.selectedConnectionId || target.connectionId || "";
             releaseStickyPinOnFailure(_rrSessionSticky.messageHash, rrEffectiveConnectionId);
             recordComboRequest(combo.name, modelStr, {
               success: false,

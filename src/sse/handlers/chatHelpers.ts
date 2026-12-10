@@ -4,8 +4,8 @@ export {
   withSelectedConnectionHeader,
 } from "./chatResponseHeaders.ts";
 import { getModelInfo, getComboForModel } from "../services/model";
-import { clearAccountError, markAccountUnavailable } from "../services/auth";
-import { connectionHasExtraKeys } from "@omniroute/open-sse/services/apiKeyRotator.ts";
+import { clearAccountError } from "../services/auth";
+import { handleBreakerStreamFailure } from "./chatStreamFailure";
 import { createBuiltinAutoCombo } from "@omniroute/open-sse/services/autoCombo/builtinCatalog.ts";
 import * as log from "../utils/logger";
 import { updateProviderCredentials } from "../services/tokenRefresh";
@@ -38,11 +38,7 @@ import {
 } from "@omniroute/open-sse/utils/proxyFetch.ts";
 import { resolveProxyForConnection } from "@/lib/localDb";
 import { hasBlockingProxyAssignment } from "@/lib/db/proxies";
-import {
-  CircuitBreakerOpenError,
-  getCircuitBreaker,
-  isLocalStreamLifecycleError,
-} from "../../shared/utils/circuitBreaker";
+import { CircuitBreakerOpenError, getCircuitBreaker } from "../../shared/utils/circuitBreaker";
 import { classify429FromError, type FailureKind } from "../../shared/utils/classify429";
 import { resolveUseUpstream429BreakerHints } from "../../shared/utils/providerHints";
 
@@ -408,6 +404,7 @@ export async function executeChatWithBreaker({
   correlationId = null,
   modelPinned = false,
   modelAbortSignal = null,
+  sessionAffinityKey = null,
   sessionRouting = null,
   allowedConnectionIds,
 }: ExecuteChatWithBreakerOptions): Promise<{ result: any; tlsFingerprintUsed: boolean }> {
@@ -480,41 +477,17 @@ export async function executeChatWithBreaker({
               if (isShadowTraffic) return;
               await clearAccountError(credentials.connectionId, credentials);
             },
-            onStreamFailure: async (failure: any) => {
-              if (isShadowTraffic) return;
-              if (!credentials.connectionId) return;
-              if (
-                Number(failure?.status) === 499 ||
-                failure?.code === "client_disconnected" ||
-                failure?.type === "client_disconnected" ||
-                isLocalStreamLifecycleError(failure)
-              ) {
-                return;
-              }
-              // A3 guard: extra-key 401s were already recorded per key in chatCore.ts (T07).
-              // Check extra keys directly from credentials for reliability across restarts
-              const extraKeys =
-                (credentials.providerSpecificData?.extraApiKeys as string[] | undefined) ?? [];
-              const hasExtraKeys =
-                extraKeys.length > 0 || connectionHasExtraKeys(credentials.connectionId);
-              const is401 = Number(failure?.status) === 401;
-              if (is401 && hasExtraKeys) {
-                log.debug(
-                  "AUTH",
-                  `A3 guard: skipping markAccountUnavailable for 401 with extra keys on ${credentials.connectionId.slice(0, 8)}`
-                );
-                return;
-              }
-              await markAccountUnavailable(
-                credentials.connectionId,
-                Number(failure?.status || HTTP_STATUS.BAD_GATEWAY),
-                String(failure?.message || failure?.code || "stream failure"),
+            onStreamFailure: (failure: any) =>
+              handleBreakerStreamFailure({
+                failure,
+                isShadowTraffic,
+                credentials,
                 provider,
                 model,
                 providerProfile,
-                { isCombo }
-              );
-            },
+                isCombo,
+                sessionAffinityKey,
+              }),
           })
         )
       );

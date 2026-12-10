@@ -1966,3 +1966,9 @@ Tighten the coverage floors in `config/quality/quality-baseline.json` via
 `npm run quality:ratchet -- --update` (12 coverage metrics raised to measured
 values; `--require-tighten` passes). The file-size and complexity thresholds
 and license policy are unchanged.
+
+## Codex pre-output streaming error affinity eviction and alternate-account retry — 2026-12-10
+
+- Evict `session_account_affinity` on upstream streaming failures (`evictSessionAffinityOnStreamFailure` in `src/sse/services/sessionAffinityPin.ts`, invoked synchronously before `markAccountUnavailable` inside `handleBreakerStreamFailure` in `src/sse/handlers/chatStreamFailure.ts`, with `sessionAffinityKey` forwarded through `src/sse/handlers/chatDispatch.ts` and `src/sse/handlers/chatHelpers.ts`). Client disconnects (`499` / `client_disconnected`), caller-side `4xx` errors (other than `401`/`403`/`429`), and pins pointing at different healthy connections are preserved.
+- Retry up to two alternate eligible Codex accounts before falling back to the next combo provider when a streaming Codex target fails pre-output quality validation with `streaming upstream error` (`dispatchTargetWithQuality` in `open-sse/services/combo/codexStreamErrorRetry.ts`, wired across `handleComboChat`, `pinnedModel`, and `handleRoundRobinCombo` in `open-sse/services/combo.ts`). Previously failed connection IDs are excluded via `excludeConnectionIds`, rejected streams are cancelled before retry so affinity eviction and cooldown run first, and pinned `connectionId` steps, client aborts, terminal `400` stream errors, and API-key allowlists are respected.
+- Regression coverage: `tests/unit/codex-stream-error-account-retry.test.ts` and `tests/integration/combo-codex-stream-error-retry.test.ts`.

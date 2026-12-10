@@ -54,6 +54,7 @@ export async function dispatchChatWithAffinityEviction(
   try {
     dispatched = await executeChatWithBreaker({
       ...args,
+      sessionAffinityKey: runtimeOptions.sessionAffinityKey ?? null,
       modelAbortSignal: runtimeOptions.modelAbortSignal ?? null,
     } as any);
   } catch (dispatchErr) {
