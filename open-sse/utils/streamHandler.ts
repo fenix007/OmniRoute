@@ -5,6 +5,7 @@ import { STREAM_IDLE_TIMEOUT_MS } from "../config/constants.ts";
 import { FORMATS } from "../translator/formats.ts";
 import { PENDING_REQUEST_CLEARED_MARKER } from "./stream.ts";
 import { createStreamTerminalGate } from "./streamTerminalGuard.ts";
+import { extractQualityRejectionCancelReason } from "../services/combo/validateQuality.ts";
 
 // Stream handler with disconnect detection - shared for all providers
 
@@ -470,6 +471,23 @@ export function createNoopAbortWritable(): {
   return { getWriter: () => ({ abort: () => Promise.resolve() }) };
 }
 
+export function formatStreamCancelReason(reason: unknown): string {
+  if (Array.isArray(reason)) {
+    const parts = reason
+      .map((entry) => formatStreamCancelReason(entry))
+      .filter((part) => part && part !== "cancelled");
+    return parts.length > 0 ? parts.join(", ") : "cancelled";
+  }
+  if (typeof reason === "string") {
+    const trimmed = reason.trim();
+    return trimmed || "cancelled";
+  }
+  if (reason instanceof Error && reason.message) {
+    return reason.message;
+  }
+  return "cancelled";
+}
+
 /**
  * Create transform stream with disconnect detection
  * Wraps existing transform stream and adds abort capability
@@ -631,10 +649,18 @@ export function createDisconnectAwareStream(transformStream, streamController) {
       },
 
       async cancel(reason) {
-        if (clientTerminalSeen) {
+        const qualityRejection = extractQualityRejectionCancelReason(reason);
+        if (qualityRejection) {
+          const qualityErr = Object.assign(new Error(qualityRejection.message), {
+            statusCode: qualityRejection.status,
+            code: qualityRejection.code,
+          });
+          streamController.handleError(qualityErr);
+          streamController.abort?.(qualityErr);
+        } else if (clientTerminalSeen) {
           streamController.handleComplete();
         } else {
-          streamController.handleDisconnect(reason || "cancelled");
+          streamController.handleDisconnect(formatStreamCancelReason(reason));
         }
         await Promise.allSettled([reader.cancel(reason), writer.abort(reason)]);
       },

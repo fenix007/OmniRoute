@@ -1766,18 +1766,36 @@ export async function handleComboChat({
               recordedAttempts++;
               // Fix #1707: Set terminal state so the fallback doesn't emit
               // misleading ALL_ACCOUNTS_INACTIVE when the real issue is quality.
-              lastError = `Upstream response failed quality validation: ${quality.reason}`;
-              if (!lastStatus) lastStatus = 502;
+              const qualityStatus = quality.status ?? 502;
+              lastError =
+                quality.errorMessage ||
+                `Upstream response failed quality validation: ${quality.reason}`;
+              if (!lastStatus) lastStatus = qualityStatus;
               if (i > 0) fallbackCount++;
+              if (provider && quality.reason === "streaming upstream error") {
+                const nextQualityTarget = orderedTargets[i + 1];
+                const sameProviderNextOnQuality =
+                  typeof nextQualityTarget?.provider === "string" &&
+                  nextQualityTarget.provider === provider;
+                if (
+                  shouldRecordProviderBreakerFailure({
+                    isStreamReadinessFailure: false,
+                    status: qualityStatus,
+                    sameProviderNext: sameProviderNextOnQuality,
+                  })
+                ) {
+                  recordProviderFailure(provider, log, effectiveConnectionId, profile);
+                }
+              }
               if (provider && rawModel) {
                 const mlSettings = resolveModelLockoutSettings(settings);
-                if (mlSettings.enabled && mlSettings.errorCodes.includes(502)) {
+                if (mlSettings.enabled && mlSettings.errorCodes.includes(qualityStatus)) {
                   recordModelLockoutFailure(
                     provider,
                     effectiveConnectionId,
                     rawModel,
                     "quality_failure",
-                    502,
+                    qualityStatus,
                     mlSettings.baseCooldownMs,
                     profile,
                     {
@@ -2936,16 +2954,12 @@ async function handleRoundRobinCombo({
             // #6692: same rationale as handleComboChat's quality-fail branch —
             // a quality-rejected 200 never marks the connection row unhealthy,
             // so release the sticky pin here rather than on the next turn.
-            {
-              const rrSelectedConnectionId =
-                result.headers?.get("X-OmniRoute-Selected-Connection-Id") ||
-                result.headers?.get("x-omniroute-selected-connection-id") ||
-                undefined;
-              releaseStickyPinOnFailure(
-                _rrSessionSticky.messageHash,
-                rrSelectedConnectionId || target.connectionId
-              );
-            }
+            const rrSelectedConnectionId =
+              result.headers?.get("X-OmniRoute-Selected-Connection-Id") ||
+              result.headers?.get("x-omniroute-selected-connection-id") ||
+              undefined;
+            const rrEffectiveConnectionId = rrSelectedConnectionId || target.connectionId || "";
+            releaseStickyPinOnFailure(_rrSessionSticky.messageHash, rrEffectiveConnectionId);
             recordComboRequest(combo.name, modelStr, {
               success: false,
               latencyMs: Date.now() - startTime,
@@ -2956,8 +2970,28 @@ async function handleRoundRobinCombo({
             recordedAttempts++;
             // Fix #1707: Set terminal state so the fallback doesn't emit
             // misleading ALL_ACCOUNTS_INACTIVE when the real issue is quality.
-            lastError = `Upstream response failed quality validation: ${quality.reason}`;
-            if (!lastStatus) lastStatus = 502;
+            const rrQualityStatus = quality.status ?? 502;
+            lastError =
+              quality.errorMessage ||
+              `Upstream response failed quality validation: ${quality.reason}`;
+            if (!lastStatus) lastStatus = rrQualityStatus;
+            if (provider && quality.reason === "streaming upstream error") {
+              const nextRrTarget =
+                offset + 1 < modelCount
+                  ? filteredTargets[(rrStartIndex + offset + 1) % modelCount]
+                  : undefined;
+              const sameProviderNextRr =
+                typeof nextRrTarget?.provider === "string" && nextRrTarget.provider === provider;
+              if (
+                shouldRecordProviderBreakerFailure({
+                  isStreamReadinessFailure: false,
+                  status: rrQualityStatus,
+                  sameProviderNext: sameProviderNextRr,
+                })
+              ) {
+                recordProviderFailure(provider, log, rrEffectiveConnectionId, profile);
+              }
+            }
             if (offset > 0) fallbackCount++;
             break; // move to next model
           }

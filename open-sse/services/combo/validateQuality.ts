@@ -16,6 +16,95 @@ import { evaluateResponseValidation, type ResponseValidationConfig } from "./res
 import { getReasoningTokens } from "../../../src/lib/usage/tokenAccounting.ts";
 import type { ComboRetryAfter } from "./types.ts";
 
+export const QUALITY_REJECTION_CANCEL_KIND = "omniroute_quality_rejection" as const;
+
+export interface QualityRejectionCancelReason {
+  readonly kind: typeof QUALITY_REJECTION_CANCEL_KIND;
+  readonly status: number;
+  readonly reason: string;
+  readonly message: string;
+  readonly code: string;
+}
+
+export function createQualityRejectionCancelReason(args: {
+  status?: number;
+  reason: string;
+  message?: string;
+  code?: string;
+}): QualityRejectionCancelReason {
+  const status =
+    typeof args.status === "number" && Number.isFinite(args.status) && args.status >= 400 && args.status <= 599
+      ? Math.trunc(args.status)
+      : 502;
+  const message =
+    typeof args.message === "string" && args.message.trim()
+      ? args.message.trim()
+      : `Upstream response failed quality validation: ${args.reason}`;
+  const code =
+    typeof args.code === "string" && args.code.trim()
+      ? args.code.trim()
+      : "quality_validation_failed";
+  return {
+    kind: QUALITY_REJECTION_CANCEL_KIND,
+    status,
+    reason: args.reason,
+    message,
+    code,
+  };
+}
+
+export function extractQualityRejectionCancelReason(
+  reason: unknown
+): QualityRejectionCancelReason | null {
+  if (Array.isArray(reason)) {
+    for (const entry of reason) {
+      const found = extractQualityRejectionCancelReason(entry);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (
+    reason &&
+    typeof reason === "object" &&
+    (reason as Record<string, unknown>).kind === QUALITY_REJECTION_CANCEL_KIND
+  ) {
+    return reason as QualityRejectionCancelReason;
+  }
+  return null;
+}
+
+function resolveStructuredStreamErrorStatus(
+  error: Record<string, unknown>,
+  parsed: Record<string, unknown>,
+  code: string,
+  message: string
+): number {
+  const nested = parsed.response as Record<string, unknown> | undefined;
+  for (const candidate of [
+    error?.status_code,
+    error?.status,
+    nested?.status_code,
+    nested?.status,
+    parsed?.status_code,
+    parsed?.status,
+  ]) {
+    const num = typeof candidate === "number" ? candidate : Number(candidate);
+    if (Number.isFinite(num) && num >= 400 && num <= 599) {
+      return Math.trunc(num);
+    }
+  }
+  const haystack = `${code} ${message}`.toLowerCase();
+  if (
+    haystack.includes("rate_limit") ||
+    haystack.includes("too_many_requests") ||
+    haystack.includes("quota_exceeded") ||
+    haystack.includes("limit has been reached")
+  ) {
+    return 429;
+  }
+  return 502;
+}
+
 export function toRetryAfterDisplayValue(value: ComboRetryAfter): string | Date {
   if (typeof value !== "number") return value;
   if (value > 0 && value < 1_000_000_000) {
@@ -97,6 +186,9 @@ export async function validateResponseQuality(
 ): Promise<{
   valid: boolean;
   reason?: string;
+  status?: number;
+  errorMessage?: string;
+  errorCode?: string;
   terminalResponse?: Response;
   clonedResponse?: Response;
 }> {
@@ -140,6 +232,9 @@ export async function validateResponseQuality(
     const sseLineNormalizer = createSSEDataLineNormalizer();
     let pendingEventType = "";
     let upstreamFailed = false;
+    let upstreamErrorStatus = 502;
+    let upstreamErrorMessage: string | undefined;
+    let upstreamErrorCode: string | undefined;
     let terminalResponse: Response | undefined;
     let peekBytes = 0;
     const peekDeadline = Date.now() + 120_000;
@@ -188,11 +283,26 @@ export async function validateResponseQuality(
           upstreamFailed = true;
           const nested = parsed.response as Record<string, unknown> | undefined;
           const error = (nested?.error || parsed.error || parsed) as Record<string, unknown>;
-          const code = String(error?.code || error?.type || "");
+          const code = String(error?.code || error?.type || "").trim();
+          const rawMessage =
+            (typeof error?.message === "string" && error.message.trim()) ||
+            (typeof parsed?.message === "string" && parsed.message.trim()) ||
+            "";
+          upstreamErrorCode = code || "streaming_upstream_error";
+          upstreamErrorMessage =
+            rawMessage || "Upstream response failed quality validation: streaming upstream error";
           if (
             /invalid_request|invalid_prompt|context_length|content_policy|content_filter/.test(code)
           ) {
-            terminalResponse = errorResponse(400, "Upstream rejected the request");
+            upstreamErrorStatus = 400;
+            terminalResponse = errorResponse(400, rawMessage || "Upstream rejected the request");
+          } else {
+            upstreamErrorStatus = resolveStructuredStreamErrorStatus(
+              error,
+              parsed,
+              code,
+              rawMessage
+            );
           }
           return false;
         }
@@ -320,7 +430,14 @@ export async function validateResponseQuality(
           parseAccumulatedSse();
 
           if (upstreamFailed)
-            return { valid: false, reason: "streaming upstream error", terminalResponse };
+            return {
+              valid: false,
+              reason: "streaming upstream error",
+              status: upstreamErrorStatus,
+              errorMessage: upstreamErrorMessage,
+              errorCode: upstreamErrorCode,
+              terminalResponse,
+            };
           if (hasMessageStart && hasLifecycleEnd && !hasContentBlock) {
             // Complete Claude lifecycle with zero content blocks → failover.
             log.warn?.(
@@ -361,8 +478,21 @@ export async function validateResponseQuality(
         const foundContent = parseAccumulatedSse();
 
         if (upstreamFailed) {
-          void reader.cancel().catch(() => {});
-          return { valid: false, reason: "streaming upstream error", terminalResponse };
+          const cancelReason = createQualityRejectionCancelReason({
+            status: upstreamErrorStatus,
+            reason: "streaming upstream error",
+            message: upstreamErrorMessage,
+            code: upstreamErrorCode,
+          });
+          void reader.cancel(cancelReason).catch(() => {});
+          return {
+            valid: false,
+            reason: "streaming upstream error",
+            status: upstreamErrorStatus,
+            errorMessage: upstreamErrorMessage,
+            errorCode: upstreamErrorCode,
+            terminalResponse,
+          };
         }
         // Ambiguous oversized prefixes must be forwarded without replaying the
         // request: a tool boundary may lie inside the unfinished frame.
@@ -398,6 +528,7 @@ export async function validateResponseQuality(
         return {
           valid: false,
           reason: "stream aborted",
+          status: 499,
           terminalResponse: errorResponse(499, "Request aborted"),
         };
       }
@@ -571,9 +702,28 @@ export async function validateResponseQuality(
 export function releaseQualityClone(
   clone: Response,
   original: Response,
-  quality: { valid?: boolean; clonedResponse?: Response }
+  quality: {
+    valid?: boolean;
+    reason?: string;
+    status?: number;
+    errorMessage?: string;
+    errorCode?: string;
+    terminalResponse?: Response;
+    clonedResponse?: Response;
+  }
 ): void {
-  if (quality.valid === false) void original.body?.cancel().catch(() => {});
+  if (quality.valid === false) {
+    const isClientAbort = quality.status === 499 || quality.terminalResponse?.status === 499;
+    const cancelReason = isClientAbort
+      ? "request_signal_aborted"
+      : createQualityRejectionCancelReason({
+          status: quality.status ?? quality.terminalResponse?.status ?? 502,
+          reason: quality.reason || "quality_failed",
+          message: quality.errorMessage,
+          code: quality.errorCode,
+        });
+    void original.body?.cancel(cancelReason).catch(() => {});
+  }
   if (clone === original) return;
   void quality.clonedResponse?.body?.cancel().catch(() => {});
 }

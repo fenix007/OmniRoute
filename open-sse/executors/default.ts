@@ -52,6 +52,7 @@ import {
   normalizeGigachatChatUrl,
 } from "@/lib/providers/validation/urlHelpers";
 import { forwardOpencodeClientHeaders } from "../utils/opencodeHeaders.ts";
+import { sanitizeStatelessResponsesStoredItemRefs } from "./codex/storedItemReferences.ts";
 
 import type { PoolConfig } from "../services/sessionPool/types.ts";
 
@@ -670,6 +671,21 @@ export class DefaultExecutor extends BaseExecutor {
         const withoutStreamOptions = { ...withDefaults } as Record<string, unknown>;
         delete withoutStreamOptions.stream_options;
         withDefaults = withoutStreamOptions;
+      }
+
+      const isResponsesProviderTarget =
+        (this.provider === "openai" ||
+          this.provider?.startsWith?.("openai-compatible-") ||
+          this.provider === "azure-ai" ||
+          this.provider === "oci") &&
+        (targetFormat === "openai-responses" ||
+          requestFormat === "openai-responses" ||
+          (this.provider === "openai" &&
+            getModelTargetFormat("openai", model) === "openai-responses"));
+      if (isResponsesProviderTarget) {
+        withDefaults = sanitizeStatelessResponsesStoredItemRefs(
+          withDefaults as Record<string, unknown>
+        );
       }
 
       // #1961: Map max_tokens -> max_completion_tokens for recent OpenAI models

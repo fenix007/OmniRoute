@@ -65,3 +65,60 @@ function isDiscardedStoredItem(item: unknown): boolean {
   const type = (item as Record<string, unknown>).type;
   return type === "item_reference" || type === "reasoning";
 }
+
+const SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN = /^(rs|fc|msg)_resp_/;
+
+/**
+ * Non-mutating stored-item-reference sanitization for OpenAI / OpenAI-compatible
+ * Responses API fallback requests:
+ * - When `store === false`, upstream does not persist items, so any server-generated
+ *   item ID (`rs_`, `fc_`, `resp_`, `msg_`) or `item_reference`/`reasoning` item
+ *   triggers HTTP 404 ("Items are not persisted when `store` is set to false").
+ * - Even when `store` is omitted/true, OmniRoute-synthesized cross-provider IDs
+ *   (`rs_resp_*`, `fc_resp_*`, `msg_resp_*`) never exist in upstream persistence
+ *   and must be sanitized so fallback from Codex/compatible upstreams succeeds.
+ */
+export function sanitizeStatelessResponsesStoredItemRefs<T extends Record<string, unknown>>(
+  body: T
+): T {
+  if (!Array.isArray(body.input) || body.input.length === 0) return body;
+
+  if (body.store === false) {
+    const clonedInput = body.input.map((item) =>
+      item && typeof item === "object" && !Array.isArray(item)
+        ? { ...(item as Record<string, unknown>) }
+        : item
+    );
+    const next: Record<string, unknown> = { ...body, input: clonedInput };
+    stripStoredItemReferences(next);
+    return next as T;
+  }
+
+  let mutated = false;
+  const filtered: unknown[] = [];
+  for (const item of body.input) {
+    if (typeof item === "string" && SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(item)) {
+      mutated = true;
+      continue;
+    }
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const record = item as Record<string, unknown>;
+      if (
+        typeof record.id === "string" &&
+        SYNTHETIC_OMNIROUTE_ITEM_ID_PATTERN.test(record.id)
+      ) {
+        mutated = true;
+        if (isDiscardedStoredItem(record)) {
+          continue;
+        }
+        const { id: _dropped, ...rest } = record;
+        filtered.push(rest);
+        continue;
+      }
+    }
+    filtered.push(item);
+  }
+
+  if (!mutated) return body;
+  return { ...body, input: filtered };
+}
