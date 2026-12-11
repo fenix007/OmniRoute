@@ -1979,3 +1979,9 @@ and license policy are unchanged.
 - Extend `codexConnectionHealth.ts` overload memory (`90m` window, `15m` half-life, `MIN_FACTOR = 0.02`) and penalize repeated excess `slowStarts` (`>= 3` above peer baseline in a 15-minute latency window) without penalizing single slow starts or global backend slowdowns.
 - Classify streaming billing/no-credits payloads (`no credits remaining`, `out of credits`, `insufficient credits`, `credit balance is too low`, `billing_hard_limit_reached`, `insufficient balance`) as HTTP `429` instead of `502` in `open-sse/utils/stream.ts` (`looksLikeStreamRateLimit`).
 - Regression coverage: `tests/unit/codex-connection-health.test.ts` and `tests/unit/codex-overload-quarantine.test.ts`.
+
+## GPT-6.3 Astra and Codex 0.177.1 client identity — 2026-12-11
+
+- Added `gpt-6.3-astra` and its Codex OAuth effort aliases (`low`, `medium`, `high`, `xhigh`, `max`, `ultra`) to the Codex catalog (`872K` usable context window, default `low`, `max` preserved on Chat-to-Responses translation, `ultra` preserving parallel tool delegation on Responses Lite, and `persistent` passed through unchanged when supplied by Codex CLI) plus the OpenAI API catalog (`1.05M` window, reasoning-unsupported sampling params filtered), `modelSpecs`, Fast-tier eligibility (`2.5x` Astra Fast multiplier), and standard pricing (`$8 / $0.40 cached / $40` per MTok).
+- Bumped pinned Codex CLI identity and optional Docker CLI installation from `0.175.0` to `0.177.1` across `open-sse/config/codexClient.ts`, `src/shared/constants/clientIdentityProfiles.ts`, `src/lib/providers/oauthTestConfig.ts`, and `Dockerfile` so live Codex model discovery and Responses requests accept `gpt-6.3-astra` (which requires `>= 0.177.0` in the official Codex catalog).
+- Regression coverage: `tests/unit/codex-gpt63-astra.test.ts` and refreshed Codex identity tests/snapshots.

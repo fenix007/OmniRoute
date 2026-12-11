@@ -27,6 +27,15 @@ export const GPT_6_ASTRA_PRICING = {
   cache_creation: 12.5,
 };
 
+// GPT-6.3 Astra standard tier ($8 / $0.40 cached / $40 per 1M tokens).
+export const GPT_6_3_ASTRA_PRICING = {
+  input: 8.0,
+  output: 40.0,
+  cached: 0.4,
+  reasoning: 40.0,
+  cache_creation: 10.0,
+};
+
 export const GPT_5_6_SOL_PRICING = {
   input: 5.0,
   output: 30.0,

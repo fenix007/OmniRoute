@@ -3,6 +3,7 @@
  * Pure data; merged by default-pricing.ts via spread (god-file decomposition; semantic split).
  */
 import {
+  GPT_6_3_ASTRA_PRICING,
   GPT_6_ASTRA_PRICING,
   GPT_6_SOL_PRICING,
   GPT_6_LUNA_PRICING,
@@ -85,6 +86,14 @@ export const DEFAULT_PRICING_OAUTH = {
     },
   },
   cx: {
+    "gpt-6.3-astra": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-low": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-medium": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-high": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-xhigh": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-max": GPT_6_3_ASTRA_PRICING,
+    "gpt-6.3-astra-ultra": GPT_6_3_ASTRA_PRICING,
+
     "gpt-6.2-sol": GPT_6_1_SOL_CODEX_PRICING,
     "gpt-6.2-sol-low": GPT_6_1_SOL_CODEX_PRICING,
     "gpt-6.2-sol-medium": GPT_6_1_SOL_CODEX_PRICING,

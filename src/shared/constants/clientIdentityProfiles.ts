@@ -39,7 +39,7 @@ const CODEX_CLI_PROFILE: ClientIdentityProfile = Object.freeze({
   id: "codex-cli",
   label: "Codex CLI",
   headers: Object.freeze({
-    "User-Agent": "codex_cli_rs/0.175.0",
+    "User-Agent": "codex_cli_rs/0.177.1",
     originator: "codex_cli_rs",
   }),
 });

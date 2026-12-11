@@ -107,8 +107,10 @@ export function getCodexFastCostMultiplier(
   if (/^gpt6\.[12]sol$/.test(compactModelKey)) return 2;
   // Codex Astra Fast is 2.5x Standard (https://developers.openai.com/codex/pricing).
   if (
-    /^gpt-6-(?:astra|sol|luna)$/.test(modelKey) ||
-    /^gpt6(?:astra|sol|luna)$/.test(compactModelKey)
+    /^gpt-6(?:\.3)?-astra$/.test(modelKey) ||
+    /^gpt6(?:\.3)?astra$/.test(compactModelKey) ||
+    /^gpt-6-(?:sol|luna)$/.test(modelKey) ||
+    /^gpt6(?:sol|luna)$/.test(compactModelKey)
   )
     return 2.5;
   if (

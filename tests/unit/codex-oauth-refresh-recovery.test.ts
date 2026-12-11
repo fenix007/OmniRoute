@@ -228,7 +228,7 @@ test("buildUnrecoverableRefreshCredentialsUpdate preserves specific refresh erro
 
 test("oauthTestConfig sends current Codex CLI originator, User-Agent, and chatgpt-account-id", async () => {
   assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.originator, "codex_cli_rs");
-  assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.["User-Agent"], "codex_cli_rs/0.175.0");
+  assert.equal(OAUTH_TEST_CONFIG.codex.extraHeaders?.["User-Agent"], "codex_cli_rs/0.177.1");
 
   let capturedHeaders: Record<string, string> = {};
   globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {

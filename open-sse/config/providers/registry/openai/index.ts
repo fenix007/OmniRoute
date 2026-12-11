@@ -28,6 +28,12 @@ export const openaiProvider: RegistryEntry = {
     // Astra shares the public GPT-5.6 limits and rejects sampling params like the
     // rest of the reasoning lineup.
     {
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      ...GPT_5_6_API_CAPABILITIES,
+      unsupportedParams: REASONING_UNSUPPORTED,
+    },
+    {
       id: "gpt-6-astra",
       name: "GPT-6 Astra",
       ...GPT_5_6_API_CAPABILITIES,

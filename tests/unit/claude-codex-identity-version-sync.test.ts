@@ -57,10 +57,10 @@ test("Claude CLI is pinned to the captured 2.1.337 release and stainless SDK in 
   );
 });
 
-test("Codex client is pinned to the captured 0.175.0 release", () => {
-  assert.equal(codexCfg.getCodexClientVersion(), "0.175.0");
-  assert.equal(codexCfg.getCodexUserAgent(), "codex-cli/0.175.0 (Windows 10.0.26200; x64)");
-  assert.equal(codexCfg.getCodexDefaultHeaders().Version, "0.175.0");
+test("Codex client is pinned to the captured 0.177.1 release", () => {
+  assert.equal(codexCfg.getCodexClientVersion(), "0.177.1");
+  assert.equal(codexCfg.getCodexUserAgent(), "codex-cli/0.177.1 (Windows 10.0.26200; x64)");
+  assert.equal(codexCfg.getCodexDefaultHeaders().Version, "0.177.1");
 });
 
 test("Codex CLI preset and optional Docker CLI stay aligned with the wire version", () => {

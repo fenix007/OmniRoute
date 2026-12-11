@@ -25,6 +25,13 @@ export const codexProvider: RegistryEntry = {
   },
   models: [
     // Codex OAuth uses the 872K maximum window reported by the live catalog.
+    { id: "gpt-6.3-astra", name: "GPT 6.3 Astra", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-low", name: "GPT 6.3 Astra (low)", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-medium", name: "GPT 6.3 Astra (medium)", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-high", name: "GPT 6.3 Astra (high)", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-xhigh", name: "GPT 6.3 Astra (xhigh)", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-max", name: "GPT 6.3 Astra (max)", ...GPT_5_6_CODEX_CAPABILITIES },
+    { id: "gpt-6.3-astra-ultra", name: "GPT 6.3 Astra (ultra)", ...GPT_5_6_CODEX_CAPABILITIES },
     { id: "gpt-6.2-sol", name: "GPT 6.2 Sol", ...GPT_5_6_CODEX_CAPABILITIES },
     { id: "gpt-6.2-sol-low", name: "GPT 6.2 Sol (low)", ...GPT_5_6_CODEX_CAPABILITIES },
     { id: "gpt-6.2-sol-medium", name: "GPT 6.2 Sol (medium)", ...GPT_5_6_CODEX_CAPABILITIES },
