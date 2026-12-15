@@ -23,7 +23,7 @@ import {
 import type { ResponseValidationConfig } from "./responseValidation.ts";
 import type { ComboLogger, HandleSingleModel, SingleModelTarget } from "./types.ts";
 
-export const DEFAULT_CODEX_STREAM_ACCOUNT_RETRIES = 2;
+export const DEFAULT_CODEX_STREAM_ACCOUNT_RETRIES = 4;
 
 export type QualityValidationResult = Awaited<ReturnType<typeof validateResponseQuality>>;
 

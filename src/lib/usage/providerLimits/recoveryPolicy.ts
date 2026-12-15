@@ -115,9 +115,23 @@ export function isNetworkFailureMessage(message: unknown): boolean {
   );
 }
 
+function hasActiveCooldown(rateLimitedUntil: string | null | undefined, nowMs: number): boolean {
+  if (!rateLimitedUntil) return false;
+  const untilMs = Date.parse(rateLimitedUntil);
+  return Number.isFinite(untilMs) && untilMs > nowMs;
+}
+
+function isRateLimitErrorClearedByQuota(connection: ProviderConnectionLike): boolean {
+  const code = Number(connection.errorCode);
+  if (Number.isFinite(code) && code >= 500) return false;
+  if (connection.lastErrorType === "rate_limited") return true;
+  return !connection.lastErrorType && code === 429;
+}
+
 export function quotaRecoveryStillBlocked(
   connection: ProviderConnectionLike,
-  usage: JsonRecord
+  usage: JsonRecord,
+  nowMs = Date.now()
 ): boolean {
   if (connection.lastErrorType === "quota_exhausted") {
     if (
@@ -142,17 +156,26 @@ export function quotaRecoveryStillBlocked(
       // reset was parseable). Only stay locked if some window that governs
       // this connection's quota is still demonstrably exhausted.
       const anyStillBlocking = Object.values(quotas).some((value) =>
-        windowStillExhaustedAfterRealReset(value, Date.now())
+        windowStillExhaustedAfterRealReset(value, nowMs)
       );
       if (anyStillBlocking) return true;
-    } else if (
-      connection.rateLimitedUntil &&
-      new Date(connection.rateLimitedUntil).getTime() > Date.now()
-    ) {
+    } else if (hasActiveCooldown(connection.rateLimitedUntil, nowMs)) {
       // No quota object at all (degraded/failed fetch shape) — fall back to
       // the previous synthetic-cooldown guard.
       return true;
     }
+
+    return false;
+  }
+
+  // Positive quota proves budget is available, not that a non-quota cooldown
+  // (e.g., Codex 502/503/529 overload quarantine or other server/auth errors)
+  // has elapsed. Preserve active non-quota cooldowns until rateLimitedUntil passes.
+  if (
+    hasActiveCooldown(connection.rateLimitedUntil, nowMs) &&
+    !isRateLimitErrorClearedByQuota(connection)
+  ) {
+    return true;
   }
 
   return false;

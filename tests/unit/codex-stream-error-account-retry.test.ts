@@ -11,8 +11,11 @@ process.env.API_KEY_SECRET = process.env.API_KEY_SECRET || "codex-stream-retry-t
 const core = await import("../../src/lib/db/core.ts");
 const affinityDb = await import("../../src/lib/db/sessionAccountAffinity.ts");
 const pin = await import("../../src/sse/services/sessionAffinityPin.ts");
-const { dispatchTargetWithQuality, isCodexStreamRetryProvider } =
-  await import("../../open-sse/services/combo/codexStreamErrorRetry.ts");
+const {
+  DEFAULT_CODEX_STREAM_ACCOUNT_RETRIES,
+  dispatchTargetWithQuality,
+  isCodexStreamRetryProvider,
+} = await import("../../open-sse/services/combo/codexStreamErrorRetry.ts");
 const { extractQualityRejectionCancelReason } =
   await import("../../open-sse/services/combo/validateQuality.ts");
 const { createDisconnectAwareStream } = await import("../../open-sse/utils/streamHandler.ts");
@@ -245,10 +248,11 @@ test("dispatchTargetWithQuality retries alternate Codex account excluding failed
   assert.equal(extractQualityRejectionCancelReason(cancelReasons[0])?.status, 502);
 });
 
-test("dispatchTargetWithQuality retries up to maxAccountRetries=2 distinct Codex accounts and caps outer combo retries", async () => {
+test("dispatchTargetWithQuality retries up to default maxAccountRetries=4 distinct Codex accounts and caps outer combo retries", async () => {
+  assert.equal(DEFAULT_CODEX_STREAM_ACCOUNT_RETRIES, 4);
   const attempts: Array<{ conn: string; excluded: string[] }> = [];
   const retriedTargets = new Set<string>();
-  const accounts = ["conn-1", "conn-2", "conn-3", "conn-4"];
+  const accounts = ["conn-1", "conn-2", "conn-3", "conn-4", "conn-5", "conn-6"];
   let idx = 0;
 
   const firstCall = await dispatchTargetWithQuality({
@@ -256,7 +260,7 @@ test("dispatchTargetWithQuality retries up to maxAccountRetries=2 distinct Codex
       const conn = accounts[idx++];
       attempts.push({ conn, excluded: target?.excludeConnectionIds ?? [] });
       target?.onConnectionSelected?.(conn);
-      if (conn === "conn-3") return makeHealthyResponse("Third Codex succeeded");
+      if (conn === "conn-5") return makeHealthyResponse("Fifth Codex succeeded");
       return makeOverloadedResponse();
     },
     attemptBody: { stream: true },
@@ -269,11 +273,13 @@ test("dispatchTargetWithQuality retries up to maxAccountRetries=2 distinct Codex
   });
 
   assert.equal(firstCall.quality?.valid, true);
-  assert.equal(firstCall.retriedAccountCount, 2);
+  assert.equal(firstCall.retriedAccountCount, 4);
   assert.deepEqual(attempts, [
     { conn: "conn-1", excluded: [] },
     { conn: "conn-2", excluded: ["conn-1"] },
     { conn: "conn-3", excluded: ["conn-1", "conn-2"] },
+    { conn: "conn-4", excluded: ["conn-1", "conn-2", "conn-3"] },
+    { conn: "conn-5", excluded: ["conn-1", "conn-2", "conn-3", "conn-4"] },
   ]);
 
   // A subsequent outer combo retry for the same retryKey must not get a second retry budget.
@@ -281,7 +287,7 @@ test("dispatchTargetWithQuality retries up to maxAccountRetries=2 distinct Codex
   const secondCall = await dispatchTargetWithQuality({
     handleSingleModel: async (_body, _model, target) => {
       outerCalls++;
-      target?.onConnectionSelected?.("conn-4");
+      target?.onConnectionSelected?.("conn-6");
       return makeOverloadedResponse();
     },
     attemptBody: { stream: true },
@@ -294,6 +300,32 @@ test("dispatchTargetWithQuality retries up to maxAccountRetries=2 distinct Codex
   });
   assert.equal(outerCalls, 1);
   assert.equal(secondCall.quality?.valid, false);
+});
+
+test("dispatchTargetWithQuality stops after 4 alternate retries when all 5 Codex accounts fail", async () => {
+  const tried: string[] = [];
+  const accounts = ["conn-1", "conn-2", "conn-3", "conn-4", "conn-5", "conn-6"];
+  let idx = 0;
+
+  const dispatched = await dispatchTargetWithQuality({
+    handleSingleModel: async (_body, _model, target) => {
+      const conn = accounts[idx++];
+      tried.push(conn);
+      target?.onConnectionSelected?.(conn);
+      return makeOverloadedResponse();
+    },
+    attemptBody: { stream: true },
+    modelStr: "codex/gpt-6.2-sol",
+    target: { provider: "codex", executionKey: "step-all-bad" } as SingleModelTarget,
+    provider: "codex",
+    clientRequestedStream: true,
+    log: noopLog,
+    retriedTargets: new Set<string>(),
+  });
+
+  assert.equal(dispatched.quality?.valid, false);
+  assert.equal(dispatched.retriedAccountCount, 4);
+  assert.deepEqual(tried, ["conn-1", "conn-2", "conn-3", "conn-4", "conn-5"]);
 });
 
 test("dispatchTargetWithQuality preserves original 502 quality error when no eligible alternate Codex account exists", async () => {

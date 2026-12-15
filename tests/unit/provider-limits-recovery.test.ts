@@ -530,3 +530,162 @@ test("Claude extra-usage block stays locked through the real sync chain when rec
     "extra_usage marker must survive the general recovery-clearing logic"
   );
 });
+
+test("quota refresh does not clear active Codex 502 server_error overload quarantine", async () => {
+  const quarantineUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const created = await providersDb.createProviderConnection({
+    provider: "codex",
+    authType: "oauth",
+    name: `Codex Overload Quarantine ${Date.now()}`,
+    accessToken: "codex-access-token",
+    refreshToken: "codex-refresh-token",
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    testStatus: "unavailable",
+    isActive: true,
+    lastError: "Our servers are currently overloaded. Please try again later.",
+    lastErrorType: "server_error",
+    errorCode: "502.0",
+    rateLimitedUntil: quarantineUntil,
+    backoffLevel: 2,
+  });
+  const connectionId = (created as { id: string }).id;
+  await providersDb.updateProviderConnection(connectionId, { backoffLevel: 2 });
+  const connection = (await providersDb.getProviderConnectionById(
+    connectionId
+  )) as Parameters<typeof providerLimits.maybeClearRecoveredQuotaState>[0];
+
+  const result = await providerLimits.maybeClearRecoveredQuotaState(connection, {
+    quotas: {
+      session: { used: 0, total: 100, remainingPercentage: 100 },
+      weekly: { used: 4, total: 100, remainingPercentage: 96 },
+    },
+  });
+
+  assert.equal(result.testStatus, "unavailable", "active 502 quarantine must stay unavailable");
+  assert.equal(result.rateLimitedUntil, quarantineUntil);
+  assert.equal(result.lastErrorType, "server_error");
+
+  const after = (await providersDb.getProviderConnectionById(connectionId)) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(after.testStatus, "unavailable");
+  assert.equal(after.rateLimitedUntil, quarantineUntil);
+  assert.equal(after.lastErrorType, "server_error");
+  assert.equal(after.backoffLevel, 2);
+
+  // Also verify through the full fetchAndPersistProviderLimits sync chain
+  // (reproducing the 60s /api/usage/{id} poll against chatgpt.com/backend-api/wham/usage).
+  await withMockedFetch(
+    (async () =>
+      new Response(
+        JSON.stringify({
+          plan_type: "plus",
+          rate_limit: {
+            primary_window: {
+              used_percent: 0,
+              reset_at: Math.floor(Date.now() / 1000) + 3 * 3600,
+              limit_window_seconds: 18000,
+            },
+            secondary_window: {
+              used_percent: 4,
+              reset_at: Math.floor(Date.now() / 1000) + 3 * 86400,
+              limit_window_seconds: 604800,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch,
+    async () => {
+      const synced = await providerLimits.fetchAndPersistProviderLimits(connectionId, "scheduled");
+      assert.equal(synced.connection.testStatus, "unavailable");
+      assert.equal(synced.connection.rateLimitedUntil, quarantineUntil);
+    }
+  );
+
+  const afterSync = (await providersDb.getProviderConnectionById(connectionId)) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(afterSync.testStatus, "unavailable");
+  assert.equal(afterSync.rateLimitedUntil, quarantineUntil);
+  assert.equal(afterSync.lastErrorType, "server_error");
+  assert.equal(afterSync.backoffLevel, 2);
+});
+
+test("quota refresh does not clear active 5xx cooldown even when lastErrorType is absent or rate_limited", async () => {
+  const futureUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  for (const variant of [
+    { lastErrorType: null, errorCode: "502.0" },
+    { lastErrorType: "rate_limited", errorCode: 529 },
+  ]) {
+    const created = await providersDb.createProviderConnection({
+      provider: "codex",
+      authType: "oauth",
+      name: `Codex 5xx Variant ${Date.now()} ${Math.random()}`,
+      accessToken: "codex-access-token",
+      refreshToken: "codex-refresh-token",
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      testStatus: "unavailable",
+      isActive: true,
+      lastError: "Overloaded",
+      lastErrorType: variant.lastErrorType,
+      errorCode: variant.errorCode,
+      rateLimitedUntil: futureUntil,
+      backoffLevel: 1,
+    });
+    const connectionId = (created as { id: string }).id;
+    const connection = (await providersDb.getProviderConnectionById(
+      connectionId
+    )) as Parameters<typeof providerLimits.maybeClearRecoveredQuotaState>[0];
+
+    const result = await providerLimits.maybeClearRecoveredQuotaState(connection, {
+      quotas: { session: { used: 0, total: 100, remainingPercentage: 100 } },
+    });
+
+    assert.equal(result.testStatus, "unavailable");
+    assert.equal(result.rateLimitedUntil, futureUntil);
+  }
+});
+
+test("quota refresh clears Codex 502 server_error state once its quarantine has elapsed", async () => {
+  const elapsedUntil = new Date(Date.now() - 60 * 1000).toISOString();
+  const created = await providersDb.createProviderConnection({
+    provider: "codex",
+    authType: "oauth",
+    name: `Codex Elapsed Quarantine ${Date.now()}`,
+    accessToken: "codex-access-token",
+    refreshToken: "codex-refresh-token",
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    testStatus: "unavailable",
+    isActive: true,
+    lastError: "Our servers are currently overloaded. Please try again later.",
+    lastErrorType: "server_error",
+    errorCode: "502.0",
+    rateLimitedUntil: elapsedUntil,
+    backoffLevel: 2,
+  });
+  const connectionId = (created as { id: string }).id;
+  const connection = (await providersDb.getProviderConnectionById(
+    connectionId
+  )) as Parameters<typeof providerLimits.maybeClearRecoveredQuotaState>[0];
+
+  const result = await providerLimits.maybeClearRecoveredQuotaState(connection, {
+    quotas: {
+      session: { used: 0, total: 100, remainingPercentage: 100 },
+    },
+  });
+
+  assert.equal(result.testStatus, "active");
+  assert.equal(result.rateLimitedUntil, null);
+  assert.equal(result.lastErrorType, null);
+
+  const after = (await providersDb.getProviderConnectionById(connectionId)) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(after.testStatus, "active");
+  assert.equal(after.rateLimitedUntil, undefined);
+  assert.equal(after.lastErrorType, undefined);
+  assert.equal(after.backoffLevel, 0);
+});
