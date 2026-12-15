@@ -118,6 +118,7 @@
       "tests/unit/codex-same-account-transport-retry-9708.test.ts",
       "tests/unit/codex-quota-selection-hydration.test.ts",
       "tests/unit/codex-session-affinity-reset-aware-5903.test.ts",
+      "tests/unit/codex-stream-error-account-retry.test.ts",
       "tests/unit/codex-stream-false.test.ts",
       "tests/unit/collect-metrics-module-coverage.test.ts",
       "tests/unit/combo-499-abort.test.ts",
