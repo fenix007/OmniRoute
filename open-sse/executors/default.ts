@@ -56,6 +56,22 @@ import { sanitizeStatelessResponsesStoredItemRefs } from "./codex/storedItemRefe
 
 import type { PoolConfig } from "../services/sessionPool/types.ts";
 
+/**
+ * OpenAI rejects `parallel_tool_calls` with HTTP 400 whenever `tools` is absent or empty
+ * (both /v1/responses and /v1/chat/completions). Codex OAuth accepts `tools: []` alongside
+ * `parallel_tool_calls`, so combo fallbacks from Codex to direct OpenAI need this stripped
+ * without mutating the caller body.
+ */
+function stripOpenAIParallelToolCallsWithoutTools(provider: string, body: unknown): unknown {
+  if (provider !== "openai" || !body || typeof body !== "object") return body;
+  const record = body as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(record, "parallel_tool_calls")) return body;
+  if (Array.isArray(record.tools) && record.tools.length > 0) return body;
+  const next = { ...record };
+  delete next.parallel_tool_calls;
+  return next;
+}
+
 export class DefaultExecutor extends BaseExecutor {
   constructor(provider) {
     super(provider, PROVIDERS[provider] || PROVIDERS.openai);
@@ -643,6 +659,8 @@ export class DefaultExecutor extends BaseExecutor {
           withDefaults as Record<string, unknown>
         );
       }
+
+      withDefaults = stripOpenAIParallelToolCallsWithoutTools(this.provider, withDefaults);
 
       // #1961: Map max_tokens -> max_completion_tokens for recent OpenAI models
       if (targetFormat === "openai") {

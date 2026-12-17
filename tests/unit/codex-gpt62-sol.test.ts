@@ -4,15 +4,19 @@ import {
   getModelsByProviderId,
   getModelTargetFormat,
 } from "../../open-sse/config/providerModels.ts";
+import { getUnsupportedParams } from "../../open-sse/config/providerRegistry.ts";
 import { getCodexUpstreamModel } from "../../open-sse/config/codexModels.ts";
 import { CodexExecutor, buildCodexRoutingHint } from "../../open-sse/executors/codex.ts";
-import { getModelInfoCore } from "../../open-sse/services/model.ts";
+import { DefaultExecutor } from "../../open-sse/executors/default.ts";
+import { handleChatCore } from "../../open-sse/handlers/chatCore.ts";
+import { getModelInfoCore, parseModel } from "../../open-sse/services/model.ts";
 import { openaiToOpenAIResponsesRequest } from "../../open-sse/translator/request/openai-responses/toResponses.ts";
 import {
   getDefaultReasoningEffort,
   getReasoningEffortValues,
   getReasoningVariantBaseModelId,
 } from "../../src/lib/vscode/reasoningMetadata.ts";
+import { getModelSpec } from "../../src/shared/constants/modelSpecs.ts";
 import { getPricingForModel } from "../../src/shared/constants/pricing.ts";
 import {
   computeCostFromPricing,
@@ -181,4 +185,161 @@ test("GPT-6.2 Sol Ultra retains parallel delegation while Responses Lite limits 
     assert.equal(sent.parallel_tool_calls, effort === "ultra");
     assert.equal((sent.tools as { name: string }[])[0].name, "lookup");
   }
+});
+
+test("GPT-6.2 Sol OpenAI API fallback routes through Responses with unsupported sampling params and pricing", async () => {
+  const api = getModelsByProviderId("openai").find((entry) => entry.id === MODEL);
+  assert.ok(api, "openai catalog must expose gpt-6.2-sol");
+  assert.equal(api.contextLength, 1050000);
+  assert.equal(api.maxInputTokens, 922000);
+  assert.equal(api.maxOutputTokens, 128000);
+  assert.equal(api.toolCalling, true);
+  assert.equal(api.supportsReasoning, true);
+  assert.equal(api.supportsVision, true);
+  assert.deepEqual(getUnsupportedParams("openai", MODEL), [
+    "temperature",
+    "top_p",
+    "top_logprobs",
+    "logprobs",
+  ]);
+  assert.equal(getModelSpec(`openai/${MODEL}`)?.contextWindow, 1050000);
+  assert.equal(getModelTargetFormat("openai", MODEL), "openai-responses");
+  assert.equal(
+    new DefaultExecutor("openai").buildUrl(MODEL, false),
+    "https://api.openai.com/v1/responses"
+  );
+  assert.equal(parseModel(`openai/${MODEL}`).provider, "openai");
+  assert.equal((await getModelInfoCore(MODEL, { [MODEL]: `openai/${MODEL}` })).provider, "openai");
+
+  const pricing = getPricingForModel("openai", MODEL);
+  assert.deepEqual(pricing, {
+    input: 2,
+    output: 10,
+    cached: 0.1,
+    reasoning: 10,
+    cache_creation: 2.5,
+  });
+});
+
+test("DefaultExecutor strips parallel_tool_calls on openai when tools are absent or empty without mutating input", () => {
+  const executor = new DefaultExecutor("openai");
+
+  const emptyToolsBody = {
+    model: MODEL,
+    input: [{ role: "user", content: "hi" }],
+    tools: [] as unknown[],
+    parallel_tool_calls: true,
+    stream: true,
+  };
+  const transformedEmpty = executor.transformRequest(
+    MODEL,
+    emptyToolsBody,
+    true,
+    null,
+    "openai-responses",
+    "openai-responses"
+  ) as Record<string, unknown>;
+  assert.equal("parallel_tool_calls" in transformedEmpty, false);
+  assert.equal(emptyToolsBody.parallel_tool_calls, true, "caller body must not be mutated");
+
+  const missingToolsBody = {
+    model: MODEL,
+    messages: [{ role: "user", content: "hi" }],
+    parallel_tool_calls: false,
+    stream: false,
+  };
+  const transformedMissing = executor.transformRequest(
+    MODEL,
+    missingToolsBody,
+    false,
+    null,
+    "openai",
+    "openai"
+  ) as Record<string, unknown>;
+  assert.equal("parallel_tool_calls" in transformedMissing, false);
+  assert.equal(missingToolsBody.parallel_tool_calls, false, "caller body must not be mutated");
+
+  const withToolsBody = {
+    model: MODEL,
+    input: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", name: "lookup", parameters: { type: "object" } }],
+    parallel_tool_calls: false,
+    stream: true,
+  };
+  const transformedWithTools = executor.transformRequest(
+    MODEL,
+    withToolsBody,
+    true,
+    null,
+    "openai-responses",
+    "openai-responses"
+  ) as Record<string, unknown>;
+  assert.equal(transformedWithTools.parallel_tool_calls, false);
+});
+
+test("handleChatCore routes openai/gpt-6.2-sol Chat Completions and Responses cleanly without temperature or empty-tools parallel_tool_calls", async (t) => {
+  const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init: RequestInit) => {
+    captured.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    return new Response(
+      JSON.stringify({
+        id: "resp_openai_62",
+        object: "response",
+        status: "completed",
+        model: MODEL,
+        output: [
+          {
+            type: "message",
+            id: "msg_openai_62",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "ok" }],
+          },
+        ],
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  });
+
+  // 1) Chat Completions with temperature: 0.5, reasoning_effort: high, tools, stream: false
+  const chatResult = await handleChatCore({
+    body: {
+      model: MODEL,
+      messages: [{ role: "user", content: "ping" }],
+      temperature: 0.5,
+      top_p: 0.9,
+      reasoning_effort: "high",
+      tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+      stream: false,
+    },
+    modelInfo: { provider: "openai", model: MODEL },
+    credentials: { apiKey: "sk-test" },
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  assert.equal(chatResult.success, true);
+  assert.equal(captured[0].url, "https://api.openai.com/v1/responses");
+  assert.equal("temperature" in captured[0].body, false);
+  assert.equal("top_p" in captured[0].body, false);
+  assert.equal((captured[0].body.reasoning as { effort?: string })?.effort, "high");
+  assert.equal((captured[0].body.tools as Array<{ name?: string }>)[0]?.name, "lookup");
+
+  // 2) Responses API with temperature: 0, tools: [], parallel_tool_calls: true
+  const responsesResult = await handleChatCore({
+    body: {
+      model: MODEL,
+      input: [{ role: "user", content: "ping" }],
+      temperature: 0,
+      tools: [],
+      parallel_tool_calls: true,
+      stream: false,
+    },
+    modelInfo: { provider: "openai", model: MODEL },
+    credentials: { apiKey: "sk-test" },
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  assert.equal(responsesResult.success, true);
+  assert.equal(captured[1].url, "https://api.openai.com/v1/responses");
+  assert.equal("temperature" in captured[1].body, false);
+  assert.equal("parallel_tool_calls" in captured[1].body, false);
 });

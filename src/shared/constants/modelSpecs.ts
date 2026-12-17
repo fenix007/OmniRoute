@@ -96,6 +96,7 @@ export const MODEL_SPECS: Record<string, ModelSpec> = {
     ...GPT_5_6_MODEL_SPEC,
     aliases: ["openai/gpt-6.3-astra"],
   },
+  "gpt-6.2-sol": { ...GPT_5_6_MODEL_SPEC, aliases: ["openai/gpt-6.2-sol"] },
   "gpt-6.1-sol": { ...GPT_5_6_MODEL_SPEC, aliases: ["openai/gpt-6.1-sol"] },
   "gpt-6-sol": { ...GPT_5_6_MODEL_SPEC, aliases: ["openai/gpt-6-sol"] },
   "gpt-6-luna": { ...GPT_5_6_MODEL_SPEC, aliases: ["openai/gpt-6-luna"] },

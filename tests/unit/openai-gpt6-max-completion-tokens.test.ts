@@ -6,7 +6,14 @@ import { supportsMaxTokens } from "../../src/lib/modelCapabilities.ts";
 // OpenAI returns HTTP 400 "Unsupported parameter: 'max_tokens'" for gpt-5.6 and the
 // gpt-6 family, so chatCore must rename max_tokens to max_completion_tokens for them.
 test("gpt-5.6 and gpt-6 family do not support max_tokens", () => {
-  for (const model of ["gpt-5.6-sol", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-astra"]) {
+  for (const model of [
+    "gpt-5.6-sol",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.2-sol",
+    "gpt-6-astra",
+  ]) {
     assert.equal(supportsMaxTokens({ provider: "openai", model }), false, model);
   }
 });
