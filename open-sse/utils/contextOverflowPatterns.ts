@@ -189,3 +189,27 @@ export function isStreamContextOverflowMessage(
   if (!text) return false;
   return STREAM_CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(text));
 }
+
+const HTTP_400_AUTH_CREDENTIAL_PATTERN =
+  /\b(?:invalid|incorrect|expired|revoked)\s+(?:api[_ -]?key|token|credentials?|auth)\b|invalid_api_key|authentication\s+failed|unauthorized/i;
+
+/**
+ * Detect HTTP 400 context-window overflow responses that cannot be cured by
+ * rotating to another account of the same provider/model (every account shares
+ * the same model context window). Excludes rate-limit/quota and auth-credential
+ * 400s so account-level failover still runs for those.
+ */
+export function isHttp400ContextOverflow(
+  status: number,
+  errorText: unknown,
+  errorCode?: string | null,
+  errorType?: string | null
+): boolean {
+  if (status !== 400) return false;
+  const text = typeof errorText === "string" ? errorText.trim() : "";
+  if (!text && !errorCode && !errorType) return false;
+  if (isStreamRateLimitMessage(errorCode, errorType, text)) return false;
+  if (text && HTTP_400_AUTH_CREDENTIAL_PATTERN.test(text)) return false;
+  if (isStreamContextOverflowMessage(text, errorCode, errorType)) return true;
+  return text.length > 0 && CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(text));
+}

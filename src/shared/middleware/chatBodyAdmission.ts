@@ -54,8 +54,7 @@ export const CHAT_HARD_MAX_BODY_BYTES = parsePositiveInt(
 export const CHAT_HEAP_SHED_RATIO = parseRatio(process.env.OMNIROUTE_CHAT_HEAP_SHED_RATIO, 0.75);
 
 export type ChatAdmissionDecision =
-  | { admit: true }
-  | { admit: false; status: 413 | 503; code: string; message: string };
+  { admit: true } | { admit: false; status: 413 | 503; code: string; message: string };
 
 /**
  * Pure admission decision — no I/O, fully unit-testable. The route wrapper feeds it live
@@ -131,10 +130,8 @@ export function checkChatAdmission(
     return null;
   }
 
-  const {
-    heapUsedBytes = process.memoryUsage().heapUsed,
-    heapLimitBytes = HEAP_LIMIT_BYTES,
-  } = heapOverride ?? {};
+  const { heapUsedBytes = process.memoryUsage().heapUsed, heapLimitBytes = HEAP_LIMIT_BYTES } =
+    heapOverride ?? {};
   const decision = evaluateChatBodyAdmission({ contentLength, heapUsedBytes, heapLimitBytes });
 
   if (decision.admit) return null;
@@ -145,6 +142,7 @@ export function checkChatAdmission(
   };
   if (decision.status === 503) {
     headers["Retry-After"] = "2";
+    headers["X-OmniRoute-Local-Error"] = "heap_pressure";
     console.warn(
       `[chat-admission] shedding large body (${contentLength}B) under heap pressure: ` +
         `heapUsed=${Math.round(heapUsedBytes / 1048576)}MB / limit=${Math.round(

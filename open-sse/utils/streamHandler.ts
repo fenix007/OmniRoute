@@ -361,13 +361,10 @@ export function createStreamController({
         return;
       }
 
-      if (error instanceof Error) {
-        logStream(`error: ${error.message}`);
-        return;
-      }
-      logStream("error: unknown");
+      logStream(error instanceof Error ? `error: ${error.message}` : "error: unknown");
     },
 
+    cleanup: cleanupAbortListeners,
     abort: (reason?: unknown) => {
       cleanupAbortListeners();
       abortController.abort(reason);

@@ -63,6 +63,12 @@ const PREFERRED_BY_FAMILY: Record<string, string> = {
 
 const CODEX_NATIVE_RESPONSES_MODELS = new Set(["gpt-5.5"]);
 
+// Module-level breaker callbacks prevent the global CircuitBreaker registry from
+// pinning per-request V8 lexical Contexts across requests.
+const isNonLocalStreamLifecycleError = (error: unknown) => !isLocalStreamLifecycleError(error);
+const logCircuitStateChange = (name: string, from: string, to: string) =>
+  log.info("CIRCUIT", `${name}: ${from} → ${to}`);
+
 type TrafficType = "production" | "shadow";
 
 type ExecuteChatWithBreakerOptions = {
@@ -351,9 +357,8 @@ export async function checkPipelineGates(
     resetTimeout: providerProfile.resetTimeoutMs ?? providerProfile.circuitBreakerReset,
     // #4602: a local WS-bridge "Controller is already closed" throw is not an
     // upstream outage — keep it from tripping the whole-provider breaker.
-    isFailure: (e) => !isLocalStreamLifecycleError(e),
-    onStateChange: (name: string, from: string, to: string) =>
-      log.info("CIRCUIT", `${name}: ${from} → ${to}`),
+    isFailure: isNonLocalStreamLifecycleError,
+    onStateChange: logCircuitStateChange,
     ...(useHints429
       ? {
           cooldownByKind: {

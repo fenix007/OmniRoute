@@ -84,6 +84,7 @@ import { fisherYatesShuffle, getNextFromDeckSync } from "@/shared/utils/shuffleD
 import { selectCodexDeadlineConnection } from "./codexQuotaDeadlineRouting";
 import { recordCodexOverloadCooldownMs } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
 import { recordKiroRateLimitCooldownMs, resolveKiroActiveCooldownExtensionMs, resolveKiroRetryAfterFloorMs } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
+import { isHttp400ContextOverflow } from "@omniroute/open-sse/utils/contextOverflowPatterns.ts";
 import { resolveSessionIdentity } from "@omniroute/open-sse/services/sessionIdentity.ts";
 import { inspectSessionAccountAffinity } from "@/lib/db/sessionAccountAffinity";
 import { buildSessionRouting } from "./sessionRoutingDiagnostics";
@@ -2099,11 +2100,12 @@ export async function markAccountUnavailable(
     // entitlement gap (PRO vs free tier) rather than a provider-wide unsupported
     // model — those must keep rotating to other accounts normally.
     if (isProviderModelUnsupported400(status, errorText)) {
-      log.info(
-        "AUTH",
-        `${connectionId.slice(0, 8)} provider_model_unsupported 400 (${provider}/${model ?? "n/a"}) — skipping account cooldown, letting combo advance`
-      );
+      log.info("AUTH", `${connectionId.slice(0, 8)} provider_model_unsupported 400 (${provider}/${model ?? "n/a"}) — skipping account cooldown, letting combo advance`);
       return { shouldFallback: false, cooldownMs: 0, reason: "provider_model_unsupported" };
+    }
+    if (isHttp400ContextOverflow(status, errorText, options.errorCode, options.errorType)) {
+      log.info("AUTH", `${connectionId.slice(0, 8)} context_overflow 400 (${provider}/${model ?? "n/a"}) — skipping account cooldown, letting combo advance`);
+      return { shouldFallback: false, cooldownMs: 0, reason: "context_overflow" };
     }
 
     const effectiveProviderProfile =

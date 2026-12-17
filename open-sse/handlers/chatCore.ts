@@ -375,33 +375,66 @@ import { isSmallEnoughForSemanticCache } from "../utils/estimateSize.ts";
 // extractSystemRoleMessages extracted to chatCore/claudeSystemRole.ts (#3501); re-exported above so
 // existing importers (e.g. tests/unit/system-role-extraction.test.ts) keep resolving it from here.
 
-export async function handleChatCore({
-  body,
-  modelInfo,
-  credentials,
-  log,
-  onCredentialsRefreshed,
-  onRequestSuccess,
-  onStreamFailure,
-  onDisconnect,
-  clientRawRequest,
-  connectionId,
-  apiKeyInfo = null,
-  userAgent,
-  comboName,
-  comboStrategy = null,
-  isCombo = false,
-  comboStepId = null,
-  comboExecutionKey = null,
-  cachedSettings = null,
-  skipUpstreamRetry = false,
-  createPiiTransform = null,
-  correlationId = null,
-  modelPinned = false,
-  upstreamAbortSignal = null,
-  sessionRouting = null,
-  allowedConnectionIds,
-}) {
+type HandleChatCoreLifecycle = {
+  registerStreamController: (controller: ReturnType<typeof createStreamController>) => void;
+  transferStreamController: () => void;
+  registerRequestCapture: (capture: ReturnType<typeof createPreparedRequestLogger>) => void;
+};
+
+export async function handleChatCore(options: Parameters<typeof handleChatCoreImpl>[0]) {
+  let activeStreamController: ReturnType<typeof createStreamController> | null = null;
+  let activeRequestCapture: ReturnType<typeof createPreparedRequestLogger> | null = null;
+  let streamControllerTransferred = false;
+  try {
+    return await handleChatCoreImpl(options, {
+      registerStreamController: (controller) => {
+        activeStreamController = controller;
+      },
+      transferStreamController: () => {
+        streamControllerTransferred = true;
+      },
+      registerRequestCapture: (capture) => {
+        activeRequestCapture = capture;
+      },
+    });
+  } finally {
+    activeRequestCapture?.release?.();
+    if (!streamControllerTransferred) {
+      activeStreamController?.cleanup?.();
+    }
+  }
+}
+
+async function handleChatCoreImpl(
+  {
+    body,
+    modelInfo,
+    credentials,
+    log,
+    onCredentialsRefreshed,
+    onRequestSuccess,
+    onStreamFailure,
+    onDisconnect,
+    clientRawRequest,
+    connectionId,
+    apiKeyInfo = null,
+    userAgent,
+    comboName,
+    comboStrategy = null,
+    isCombo = false,
+    comboStepId = null,
+    comboExecutionKey = null,
+    cachedSettings = null,
+    skipUpstreamRetry = false,
+    createPiiTransform = null,
+    correlationId = null,
+    modelPinned = false,
+    upstreamAbortSignal = null,
+    sessionRouting = null,
+    allowedConnectionIds,
+  },
+  lifecycle: HandleChatCoreLifecycle
+) {
   let { provider, model, extendedContext } = modelInfo;
   // ── Memory pressure guard ────────────────────────────────────────────
   // Reject early if V8 heap is already near the 256MB limit. Prevents
@@ -1010,6 +1043,7 @@ export async function handleChatCore({
   });
   const pendingScope = { id: pendingRequestId, model, provider, connectionId: pendingConnId };
   const providerRequestCapture = createPreparedRequestLogger(reqLogger, pendingScope);
+  lifecycle.registerRequestCapture(providerRequestCapture);
   // Codex: time from this request's start to the first useful upstream event of
   // the attempt that served it (codexAttemptLatency.ts). null = not measured.
   const measuredCodexTtftMs = (): number | null | undefined => {
@@ -2358,6 +2392,7 @@ export async function handleChatCore({
     clientAbortSignal: clientRawRequest?.signal,
     upstreamAbortSignal,
   });
+  lifecycle.registerStreamController(streamController);
 
   const dedupRequestBody = { ...translatedBody, model: `${provider}/${model}`, stream };
   const dedupEnabled =
@@ -3225,11 +3260,11 @@ export async function handleChatCore({
       log,
       refreshCredentials: (recoveryCredentials, persistFn) =>
         runWithCasGuard(
-          bgCasReread ? { expectedRefreshToken: bgAttemptedRefreshToken, reread: bgCasReread } : null,
+          bgCasReread
+            ? { expectedRefreshToken: bgAttemptedRefreshToken, reread: bgCasReread }
+            : null,
           () =>
-            runWithOnPersist(persistFn, () =>
-              executor.refreshCredentials(recoveryCredentials, log)
-            )
+            runWithOnPersist(persistFn, () => executor.refreshCredentials(recoveryCredentials, log))
         ),
     });
   }
@@ -4778,11 +4813,13 @@ export async function handleChatCore({
   // ── Plugin onResponse hook (fire-and-forget) ──
   await runPluginOnResponseHook({ requestId: traceId, body, model, provider, apiKeyInfo });
 
+  const response = new Response(finalStream, {
+    headers: responseHeaders,
+  });
+  lifecycle.transferStreamController();
   return {
     success: true,
-    response: new Response(finalStream, {
-      headers: responseHeaders,
-    }),
+    response,
   };
 }
 

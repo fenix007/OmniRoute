@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 
 import { updatePendingScope, type PendingRequestScope } from "@/lib/usage/pendingRequestScope";
 import type { CodexAttemptLatency } from "../services/codexAttemptLatency.ts";
@@ -14,6 +15,8 @@ export type Capture = {
   capture: (request: ProviderRequestPrepared) => Promise<void> | void;
   body: (fallback: unknown) => unknown;
   latest?: () => ProviderRequestPrepared | null;
+  isDuplicate?: (url: string, bodyString: string) => boolean;
+  release?: () => void;
   /** Receives the latency of each finished upstream attempt (Codex only for now). */
   attemptLatency?: (sample: CodexAttemptLatency) => void;
   /** The most recently finished attempt of this request. */
@@ -93,6 +96,7 @@ async function capturePreparedRequest(
   log?: WarnLog | null
 ) {
   if (!requestCapture) return;
+  if (requestCapture.isDuplicate?.(url, bodyString)) return;
   const latest = requestCapture.latest?.();
   if (latest?.url === url && latest.bodyString === bodyString) return;
 
@@ -233,11 +237,18 @@ function looksLikeProviderRequestBody(body: unknown) {
   );
 }
 
+function hashBodyString(bodyString: string): string {
+  return createHash("sha256").update(bodyString).digest("hex");
+}
+
 export function createPreparedRequestLogger(
   reqLogger: RequestLoggerLike,
   scope: PendingRequestScope
 ): Capture {
-  let latest: ProviderRequestPrepared | null = null;
+  let latestUrl: string | null = null;
+  let latestBodyLength = -1;
+  let latestBodyHash: string | null = null;
+  let latestBody: unknown = undefined;
   let latestLatency: CodexAttemptLatency | null = null;
   return {
     attemptLatency(sample) {
@@ -246,8 +257,17 @@ export function createPreparedRequestLogger(
     latestAttemptLatency() {
       return latestLatency;
     },
+    isDuplicate(url, bodyString) {
+      if (latestUrl !== url || latestBodyLength !== bodyString.length || !latestBodyHash) {
+        return false;
+      }
+      return latestBodyHash === hashBodyString(bodyString);
+    },
     capture(request) {
-      latest = request;
+      latestUrl = request.url;
+      latestBodyLength = request.bodyString.length;
+      latestBodyHash = hashBodyString(request.bodyString);
+      latestBody = request.body;
       reqLogger.logTargetRequest(request.url, request.headers, request.body);
       updatePendingScope(scope, {
         providerRequest: request.body,
@@ -256,7 +276,7 @@ export function createPreparedRequestLogger(
       });
     },
     body(fallback) {
-      const resolved = latest?.body ?? fallback;
+      const resolved = latestBody ?? fallback;
       // #4091: the captured body is rebuilt from the serialized upstream payload
       // (the fetch-capture does `JSON.parse(JSON.stringify(...))`), which drops
       // non-enumerable properties. The native-Claude tool-name cloak stashes its
@@ -287,8 +307,11 @@ export function createPreparedRequestLogger(
       }
       return resolved;
     },
-    latest() {
-      return latest;
+    release() {
+      latestBody = undefined;
+      latestUrl = null;
+      latestBodyLength = -1;
+      latestBodyHash = null;
     },
   };
 }

@@ -143,8 +143,10 @@ export async function executeWithUpstreamStartTimeout<T>({
     }, timeoutMs);
   });
 
+  let abortRejectListener: (() => void) | null = null;
   const abortPromise = new Promise<never>((_, reject) => {
-    signal.addEventListener("abort", () => reject(createAbortError(signal)), { once: true });
+    abortRejectListener = () => reject(createAbortError(signal));
+    signal.addEventListener("abort", abortRejectListener, { once: true });
   });
 
   try {
@@ -152,6 +154,7 @@ export async function executeWithUpstreamStartTimeout<T>({
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     if (abortListener) signal.removeEventListener("abort", abortListener);
+    if (abortRejectListener) signal.removeEventListener("abort", abortRejectListener);
     if (timeoutAbortListener) {
       timeoutController.signal.removeEventListener("abort", timeoutAbortListener);
     }

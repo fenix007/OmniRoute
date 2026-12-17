@@ -11,6 +11,7 @@ import {
   type PromptInjectionGuardrailOptions,
 } from "@/lib/guardrails/promptInjection";
 import { resolveDisabledGuardrails } from "@/lib/guardrails/registry";
+import { checkChatAdmission } from "@/shared/middleware/chatBodyAdmission";
 import { CORS_HEADERS } from "@/shared/utils/cors";
 
 /**
@@ -56,6 +57,13 @@ export function withInjectionGuard(handler: any, options: any = {}) {
     // Only apply to POST/PUT/PATCH
     if (!["POST", "PUT", "PATCH"].includes(request.method)) {
       return handler(request, context);
+    }
+
+    // Heap-pressure-aware admission runs BEFORE request.clone() + json() so large
+    // bodies on /v1/responses and /v1/messages cannot spike V8 heap under pressure.
+    if (options?.admissionGuard === true) {
+      const admissionRejection = checkChatAdmission(request);
+      if (admissionRejection) return admissionRejection;
     }
 
     // Hoist parsed body so it can be threaded to the downstream handler (#4041).

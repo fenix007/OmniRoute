@@ -111,4 +111,4 @@ async function postHandler(request: any, context: any, preParsedBody: any = null
   return await handleChat(resolved, null, resolvedBody);
 }
 
-export const POST = withInjectionGuard(postHandler);
+export const POST = withInjectionGuard(postHandler, { admissionGuard: true });

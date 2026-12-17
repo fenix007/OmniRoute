@@ -212,6 +212,7 @@
       "tests/unit/observability-fase04.test.ts",
       "tests/unit/observability-payloads.test.ts",
       "tests/unit/ollama-cloud-weekly-quota-cooldown-3709.test.ts",
+      "tests/unit/memory-leak-overflow-admission.test.ts",
       "tests/unit/openapi-security-tiers.test.ts",
       "tests/unit/persist-429-cooldown-account-fallback.test.ts",
       "tests/unit/plan3-p0.test.ts",

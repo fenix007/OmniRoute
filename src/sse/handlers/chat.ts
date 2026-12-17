@@ -154,6 +154,12 @@ import { isProviderCircuitOpenResult, TOKEN_LIMIT_ERROR_CODE } from "@omniroute/
 import { isKiroProvider } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
 import { isLocalPreUpstreamFailure, shouldTripProviderBreakerForResult, shouldTripProviderBreakerOnAllRateLimited } from "./chatPredicates";
 
+// Module-level breaker callbacks avoid capturing per-request lexical V8 Contexts
+// (body, clientRawRequest, AbortSignals) on the global CircuitBreaker singleton.
+const isNonLocalStreamLifecycleError = (error: unknown) => !isLocalStreamLifecycleError(error);
+const logCircuitStateChange = (name: string, from: string, to: string) =>
+  log.info("CIRCUIT", `${name}: ${from} → ${to}`);
+
 registerCodexQuotaFetcher();
 
 // Register Bailian Coding Plan quota fetcher at module load (once per server start).
@@ -1157,9 +1163,8 @@ async function handleSingleModelChat(
     resetTimeout: providerProfile.resetTimeoutMs,
     // #4602: a local WS-bridge "Controller is already closed" throw is not an
     // upstream outage — keep it from tripping the whole-provider breaker.
-    isFailure: (e) => !isLocalStreamLifecycleError(e),
-    onStateChange: (name: string, from: string, to: string) =>
-      log.info("CIRCUIT", `${name}: ${from} → ${to}`),
+    isFailure: isNonLocalStreamLifecycleError,
+    onStateChange: logCircuitStateChange,
     ...(useHints429
       ? {
           cooldownByKind: {
