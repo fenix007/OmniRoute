@@ -21,6 +21,7 @@ import {
   checkHeapPressureGuard,
   isHeapPressureResponse,
 } from "@omniroute/open-sse/utils/heapPressure.ts";
+import { isContextLengthExceededResponse } from "@omniroute/open-sse/services/contextPreflight.ts";
 import { handleChatCore } from "@omniroute/open-sse/handlers/chatCore.ts";
 import {
   errorResponse,
@@ -412,6 +413,7 @@ export async function executeChatWithBreaker({
   sessionAffinityKey = null,
   sessionRouting = null,
   allowedConnectionIds,
+  preflightCache = null,
 }: ExecuteChatWithBreakerOptions): Promise<{ result: any; tlsFingerprintUsed: boolean }> {
   // Shed before breaker.execute: a local rejection is neither an upstream
   // failure nor a successful provider probe.
@@ -457,6 +459,7 @@ export async function executeChatWithBreaker({
             upstreamAbortSignal: modelAbortSignal,
             sessionRouting,
             allowedConnectionIds,
+            preflightCache,
             onCredentialsRefreshed: async (newCreds: any) => {
               await updateProviderCredentials(credentials.connectionId, {
                 accessToken: newCreds.accessToken,
@@ -535,14 +538,18 @@ export async function executeChatWithBreaker({
     if (!proxyInfo?.proxy && isTlsFingerprintActive()) {
       const tracked = await breaker.execute(
         async () => runWithTlsTracking(chatFn),
-        (tracked) => !isHeapPressureResponse(tracked.result.response)
+        (tracked) =>
+          !isHeapPressureResponse(tracked.result.response) &&
+          !isContextLengthExceededResponse(tracked.result.response)
       );
       return { result: tracked.result, tlsFingerprintUsed: tracked.tlsFingerprintUsed };
     }
 
     const result = await breaker.execute(
       chatFn,
-      (result) => !isHeapPressureResponse(result.response)
+      (result) =>
+        !isHeapPressureResponse(result.response) &&
+        !isContextLengthExceededResponse(result.response)
     );
     return { result, tlsFingerprintUsed: false };
   } catch (cbErr: any) {

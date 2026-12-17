@@ -154,9 +154,8 @@ import {
   expandProviderWildcardsInCollection,
 } from "./combo/providerWildcard.ts";
 import { resolveShadowTargets, scheduleShadowRouting } from "./combo/shadowRouting.ts";
-import { applyContextRequirements } from "./combo/contextRequirements.ts";
+import { createComboContextRejectionTracker, createContextPreflightCache, detectRequestSourceFormat, handleComboLocalContextRejection, isPinnedModelContextCompatible, prepareComboTargetsForRequest } from "./combo/comboPreflight.ts";
 import {
-  filterTargetsByRequestCompatibility,
   isModelRequestCompatible,
   resolveComboRuntimeUnits,
   resolveComboTargets,
@@ -207,8 +206,9 @@ export {
 };
 export { resolveShadowTargets, scheduleShadowRouting };
 export { preScreenTargets };
-export { resolveComboRuntimeUnits, resolveComboTargets, filterTargetsByRequestCompatibility };
+export { resolveComboRuntimeUnits, resolveComboTargets };
 export {
+  filterTargetsByRequestCompatibility,
   getComboFromData,
   getComboModelsFromData,
   resolveNestedComboModels,
@@ -702,7 +702,10 @@ export async function handleComboChat({
   signal,
   apiKeyAllowedConnections = null,
   nesting = null,
+  requestHeaders = null, endpointPath = null, preflightCache = null, compressionDeps = null,
 }: HandleComboChatOptions): Promise<Response> {
+  const activePreflightCache = preflightCache ?? createContextPreflightCache();
+  const requestSourceFormat = detectRequestSourceFormat(body, endpointPath);
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,
@@ -765,7 +768,10 @@ export async function handleComboChat({
     // and credits_exhausted accounts never failing over. A transient cooldown is
     // tolerated (pin kept) so an unstable provider does not churn the pin.
     const pinDurablyDown = pinInCombo ? await isPinnedModelDurablyUnhealthy(pinnedModel) : false;
-    const pinCompatible = isModelRequestCompatible(pinnedModel, body);
+    const pinCapCompatible = isModelRequestCompatible(pinnedModel, body);
+    const pinCtx = pinInCombo && !pinDurablyDown && pinCapCompatible ? await isPinnedModelContextCompatible({ modelStr: pinnedModel, body, combo, requestHeaders, endpointPath, signal, preflightCache: activePreflightCache, compressionDeps, log }) : { compatible: true };
+    if (pinCtx.abortResponse) return pinCtx.abortResponse;
+    const pinCompatible = pinCapCompatible && pinCtx.compatible;
     if (pinInCombo && !pinDurablyDown && pinCompatible) {
       log.info(
         "COMBO",
@@ -992,6 +998,7 @@ export async function handleComboChat({
         relayOptions,
         signal,
         apiKeyAllowedConnections,
+        requestHeaders, endpointPath, preflightCache: activePreflightCache, compressionDeps,
       },
       runCombo: handleComboChat,
     });
@@ -1030,6 +1037,7 @@ export async function handleComboChat({
       settings,
       allCombos,
       signal,
+      requestHeaders, endpointPath, preflightCache: activePreflightCache, compressionDeps,
     });
   }
 
@@ -1236,17 +1244,9 @@ export async function handleComboChat({
       );
   orderedTargets = _sticky.targets;
   orderedTargets = orderTargetsByEvalScores(orderedTargets, config.evalRouting, log);
-  const hadRequestTargets = orderedTargets.length > 0;
-  orderedTargets = filterTargetsByRequestCompatibility(orderedTargets, body, log);
-  if (hadRequestTargets && orderedTargets.length === 0) {
-    return createErrorResult(
-      400,
-      "No combo target supports the request's output or capabilities",
-      null,
-      "no_compatible_target"
-    ).response;
-  }
-  orderedTargets = applyContextRequirements(orderedTargets, config.contextRequirements, log);
+  const preparedTargets = await prepareComboTargetsForRequest({ targets: orderedTargets, body, combo, log, contextRequirements: config.contextRequirements, requestHeaders, endpointPath, signal, preflightCache: activePreflightCache, compressionDeps });
+  if (preparedTargets.earlyResponse) return preparedTargets.earlyResponse;
+  orderedTargets = preparedTargets.targets;
 
   // Task-aware reordering: only active for strategies ["smart","task","task-aware","task_aware","auto"].
   // Additive — does not affect any of the other 15 strategies.
@@ -1391,14 +1391,17 @@ export async function handleComboChat({
       const startTime = Date.now();
       let fallbackCount = 0;
       let recordedAttempts = 0;
+      const contextRejectionTracker = createComboContextRejectionTracker();
 
       // QA P0: assemble a sanitized diagnostic trace from the state already in scope
       // (pool size + this set-try's exhausted providers/connections + attempt order +
       // a terminal-reason code). Never touches keys/tokens — provider/model ids only.
       const buildComboDiag = (terminalReason: string): ComboDiagnostics => ({
-        poolSize: orderedTargets.length,
+        poolSize: orderedTargets.length + preparedTargets.preflightExcluded.length,
         attempted: recordedAttempts,
         excluded: [
+          ...preparedTargets.preflightExcluded,
+          ...contextRejectionTracker.getExcluded(),
           ...skippedTargets.values(),
           ...[...exhaustedProviders].map((p) => ({ provider: p, reason: "exhausted" })),
           ...[...exhaustedConnections].map((c) => ({
@@ -2069,6 +2072,7 @@ export async function handleComboChat({
             // so the combo would wrongly fall through to the next model after a 499.
             return { ok: false, response: result };
           }
+          if (handleComboLocalContextRejection(contextRejectionTracker, result, provider, modelStr, log, "COMBO", i)) { if (i > 0) fallbackCount++; break; }
           if (isLocalQueueCapacity || isHeapPressureResponse(result)) {
             log.info(
               "COMBO",
@@ -2479,8 +2483,10 @@ export async function handleComboChat({
       }
 
       // Retry the entire set if more attempts remain
-      if (setTry < maxSetRetries) continue;
+      if (setTry < maxSetRetries && !contextRejectionTracker.hasOnlyContextRejections(orderedTargets.length, Boolean(lastStatus) || skippedTargets.size > 0)) continue;
 
+      const pureContextResp = await contextRejectionTracker.resolveExhaustedResponse({ sourceFormat: requestSourceFormat, buildDiagnostics: buildComboDiag, expectedTargetCount: orderedTargets.length, hasExternalErrorOrSkip: Boolean(lastStatus) || skippedTargets.size > 0 });
+      if (pureContextResp) return pureContextResp;
       // All set retries exhausted — return the final error
       if (!lastStatus) {
         notifyWebhookEvent("request.failed", {
@@ -2604,7 +2610,9 @@ async function handleRoundRobinCombo({
   settings,
   allCombos,
   signal,
+  requestHeaders = null, endpointPath = null, preflightCache = null, compressionDeps = null,
 }: HandleRoundRobinOptions): Promise<Response> {
+  const rrSourceFormat = detectRequestSourceFormat(body, endpointPath);
   const config = settings
     ? resolveComboConfig(combo, settings)
     : { ...getDefaultComboConfig(), ...(combo.config || {}) };
@@ -2646,20 +2654,9 @@ async function handleRoundRobinCombo({
   );
   const tagFilteredTargets = await applyRequestTagRouting(orderedTargets, body, log);
   const evalRankedTargets = orderTargetsByEvalScores(tagFilteredTargets, config.evalRouting, log);
-  const filteredTargets = filterTargetsByRequestCompatibility(
-    evalRankedTargets,
-    body,
-    log,
-    "Context-aware round-robin fallback"
-  );
-  if (evalRankedTargets.length > 0 && filteredTargets.length === 0) {
-    return createErrorResult(
-      400,
-      "No combo target supports the request's output or capabilities",
-      null,
-      "no_compatible_target"
-    ).response;
-  }
+  const rrPrepared = await prepareComboTargetsForRequest({ targets: evalRankedTargets, body, combo, log, label: "Context-aware round-robin fallback", requestHeaders, endpointPath, signal, preflightCache: preflightCache ?? createContextPreflightCache(), compressionDeps });
+  if (rrPrepared.earlyResponse) return rrPrepared.earlyResponse;
+  const filteredTargets = rrPrepared.targets;
   const modelCount = filteredTargets.length;
   if (modelCount === 0) {
     return comboModelNotFoundResponse("Round-robin combo has no executable targets");
@@ -2789,6 +2786,7 @@ async function handleRoundRobinCombo({
   let globalAttempts = 0;
   let fallbackCount = 0;
   let recordedAttempts = 0;
+  const rrContextTracker = createComboContextRejectionTracker();
 
   // #1731: Per-request in-memory set of providers whose quota is fully exhausted.
   // When a target returns a quota-exhausted 429, remaining targets from the same
@@ -3136,6 +3134,7 @@ async function handleRoundRobinCombo({
         const isTokenLimitBreach = result.status === 429 && isTokenLimitBreachErrorBody(errorBody);
         const isLocalQueueCapacity = isLocalQueueCapacityErrorBody(errorBody);
 
+        if (handleComboLocalContextRejection(rrContextTracker, result, provider, modelStr, log, "COMBO-RR", offset)) { if (offset > 0) fallbackCount++; break; }
         if (isLocalQueueCapacity || isHeapPressureResponse(result)) {
           log.info(
             "COMBO-RR",
@@ -3351,6 +3350,8 @@ async function handleRoundRobinCombo({
     });
   }
 
+  const rrPureContextResp = await rrContextTracker.resolveExhaustedResponse({ sourceFormat: rrSourceFormat, buildDiagnostics: (terminalReason) => ({ poolSize: modelCount + rrPrepared.preflightExcluded.length, attempted: recordedAttempts, excluded: [...rrPrepared.preflightExcluded, ...rrContextTracker.getExcluded()], attemptOrder: [], terminalReason }), expectedTargetCount: modelCount, hasExternalErrorOrSkip: Boolean(lastStatus) || exhaustedProviders.size > 0 });
+  if (rrPureContextResp) return rrPureContextResp;
   if (!lastStatus) {
     return new Response(
       JSON.stringify({

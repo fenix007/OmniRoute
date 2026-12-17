@@ -1,6 +1,12 @@
 // Nested combo runtime unit execution — see combo.ts for integration.
 import { errorResponse } from "../../utils/error.ts";
 import { recordComboRequest } from "../comboMetrics.ts";
+import { detectRequestSourceFormat } from "../contextPreflight.ts";
+import {
+  createComboContextRejectionTracker,
+  filterComboTargetsByContextPreflight,
+  isContextLengthExceededResponse,
+} from "./comboPreflight.ts";
 import { resolveDelayMs } from "./comboPredicates.ts";
 import { validateResponseQuality, releaseQualityClone } from "./validateQuality.ts";
 import type { ResponseValidationConfig } from "./responseValidation.ts";
@@ -182,10 +188,63 @@ export async function executeRuntimeUnitCombo(args: {
 }): Promise<RuntimeUnitExecutionResult> {
   const maxRetries = Number(args.config.maxRetries ?? 1);
   const retryDelayMs = resolveDelayMs(args.config.retryDelayMs, 2000);
-  const orderedUnits = orderUnitsForStrategy(args.strategy, args.units);
+  const sourceFormat = detectRequestSourceFormat(args.body, args.baseOptions.endpointPath);
+  const modelUnits = args.units.filter(
+    (u): u is Extract<ResolvedComboUnit, { kind: "model" }> => u.kind === "model"
+  );
+  const prefilteredModels =
+    modelUnits.length > 0
+      ? await filterComboTargetsByContextPreflight({
+          targets: modelUnits,
+          body: args.body,
+          combo: args.combo,
+          log: args.log,
+          requestHeaders: args.baseOptions.requestHeaders,
+          endpointPath: args.baseOptions.endpointPath,
+          signal: args.signal,
+          preflightCache: args.baseOptions.preflightCache,
+          compressionDeps: args.baseOptions.compressionDeps,
+        })
+      : { kind: "ok" as const, targets: [], excluded: [] };
+  if (prefilteredModels.kind === "aborted") {
+    return { response: prefilteredModels.response, unit: null };
+  }
+  const hasComboRefUnits = args.units.some((u) => u.kind === "combo-ref");
+  if (prefilteredModels.kind === "rejected" && !hasComboRefUnits) {
+    return { response: prefilteredModels.response, unit: null };
+  }
+  const survivingModels =
+    prefilteredModels.kind === "ok" ? prefilteredModels.targets : [];
+  const survivingModelKeys = new Set<string>(survivingModels.map((t) => t.executionKey));
+  const survivingModelByKey = new Map<string, Extract<ResolvedComboUnit, { kind: "model" }>>(
+    survivingModels.map((t) => [t.executionKey, t] as const)
+  );
+  const appendedModelKeys = new Set<string>();
+  for (const unit of args.units) {
+    if (unit.kind === "model" && survivingModelKeys.has(unit.executionKey)) {
+      appendedModelKeys.add(unit.executionKey);
+    }
+  }
+  // Preserve preflight deprioritization order for surviving model units while keeping combo-refs in place.
+  const orderedSurvivingModels = survivingModels.filter((t) =>
+    appendedModelKeys.has(t.executionKey)
+  );
+  let modelCursor = 0;
+  const mergedUnits: ResolvedComboUnit[] = [];
+  for (const unit of args.units) {
+    if (unit.kind === "combo-ref") {
+      mergedUnits.push(unit);
+    } else if (survivingModelByKey.has(unit.executionKey) && modelCursor < orderedSurvivingModels.length) {
+      mergedUnits.push(orderedSurvivingModels[modelCursor]);
+      modelCursor += 1;
+    }
+  }
+  const orderedUnits = orderUnitsForStrategy(args.strategy, mergedUnits);
   const clientRequestedStream = args.body?.stream === true;
   const startTime = Date.now();
   const effectiveStrategy = args.effectiveComboStrategy ?? args.strategy;
+  const contextRejectionTracker = createComboContextRejectionTracker();
+  let lastNonContextResponse: Response | null = null;
   let lastResponse: Response | null = null;
   let fallbackCount = 0;
 
@@ -252,6 +311,17 @@ export async function executeRuntimeUnitCombo(args: {
           return { response, unit };
         }
       }
+      if (isContextLengthExceededResponse(response)) {
+        contextRejectionTracker.recordContextRejection(
+          response,
+          unit.kind === "model" ? unit.provider : "combo",
+          unitDisplayName(unit),
+          unit.executionKey
+        );
+        break;
+      }
+      contextRejectionTracker.recordNonContextFailure();
+      lastNonContextResponse = response;
       if (![408, 429, 500, 502, 503, 504].includes(response.status)) break;
     }
     fallbackCount += 1;
@@ -262,8 +332,26 @@ export async function executeRuntimeUnitCombo(args: {
     fallbackCount,
     strategy: effectiveStrategy,
   });
+  const pureContextResponse = await contextRejectionTracker.resolveExhaustedResponse({
+    sourceFormat,
+    expectedTargetCount: orderedUnits.length,
+    hasExternalErrorOrSkip: lastNonContextResponse !== null,
+    buildDiagnostics: (terminalReason) => ({
+      poolSize: args.units.length,
+      attempted: orderedUnits.length,
+      excluded: [...prefilteredModels.excluded, ...contextRejectionTracker.getExcluded()],
+      attemptOrder: [],
+      terminalReason,
+    }),
+  });
+  if (pureContextResponse) {
+    return { response: pureContextResponse, unit: null };
+  }
   return {
-    response: lastResponse || errorResponse(503, "All nested combo units unavailable"),
+    response:
+      lastNonContextResponse ||
+      lastResponse ||
+      errorResponse(503, "All nested combo units unavailable"),
     unit: null,
   };
 }

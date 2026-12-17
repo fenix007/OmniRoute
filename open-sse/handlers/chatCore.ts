@@ -78,6 +78,12 @@ import {
 } from "./chatCore/memoryExtraction.ts";
 import { CORS_HEADERS } from "../utils/cors.ts";
 import { checkHeapPressureGuard } from "../utils/heapPressure.ts";
+import {
+  enforceWirePayloadContextPreflight,
+  isWirePayloadPreflightError,
+  WirePayloadPreflightError,
+} from "./chatCore/wirePayloadPreflight.ts";
+import { isCompressionExplicitlyOptedOut } from "../services/combo/comboCompressionPreflight.ts";
 import { normalizeHeaders } from "../utils/headers.ts";
 import { resolveChatCoreRequestFormat } from "./chatCore/requestFormat.ts";
 import { resolveChatCoreTargetFormat } from "./chatCore/targetFormat.ts";
@@ -432,6 +438,7 @@ async function handleChatCoreImpl(
     upstreamAbortSignal = null,
     sessionRouting = null,
     allowedConnectionIds,
+    preflightCache = null,
   },
   lifecycle: HandleChatCoreLifecycle
 ) {
@@ -1134,6 +1141,11 @@ async function handleChatCoreImpl(
     const compressionSettingsResult = await resolveCompressionSettings(log);
     const compressionSettings: CompressionConfig | null = compressionSettingsResult.settings;
     const promptCompressionEnabled = compressionSettingsResult.enabled;
+    let compressionExplicitlyOptedOut = isCompressionExplicitlyOptedOut({
+      requestHeaders: clientRawRequest?.headers ?? null,
+      comboName,
+      compressionConfig: compressionSettings,
+    });
     contextEditingEnabled = compressionSettingsResult.contextEditingEnabled;
 
     // --- Modular Compression Pipeline (Phase 1 Lite + Phase 2 Standard/Caveman + Phase 3 Aggressive) ---
@@ -1228,6 +1240,16 @@ async function handleChatCoreImpl(
           let comboConfig = await getComboByName(comboName);
           if (!comboConfig && comboName.startsWith("combo/")) {
             comboConfig = await getComboByName(comboName.substring(6));
+          }
+          if (
+            isCompressionExplicitlyOptedOut({
+              requestHeaders: clientRawRequest?.headers ?? null,
+              combo: comboConfig as { id?: string; name?: string; config?: Record<string, unknown>; compressionOverride?: string | null } | null,
+              comboName,
+              compressionConfig: compressionSettings,
+            })
+          ) {
+            compressionExplicitlyOptedOut = true;
           }
           const comboRuntimeConfig =
             comboConfig?.config && typeof comboConfig.config === "object"
@@ -1685,7 +1707,7 @@ async function handleChatCoreImpl(
     // content even after compression alters it (e.g. stable Kiro conversationId).
     preCompressionBody = body;
 
-    if (promptCompressionEnabled && estimatedTokens > threshold) {
+    if (promptCompressionEnabled && !compressionExplicitlyOptedOut && estimatedTokens > threshold) {
       log?.info?.(
         "CONTEXT",
         `Proactive compression triggered: ${estimatedTokens} tokens > ${threshold} threshold (${contextLimit} limit)`
@@ -2414,6 +2436,28 @@ async function handleChatCoreImpl(
         bypassDefaultToolLimit: isOpencodeClient,
       });
 
+      const wirePreflight = await enforceWirePayloadContextPreflight({
+        executor,
+        bodyToSend,
+        provider,
+        modelToCall,
+        stream: upstreamStream,
+        credentials: getExecutionCredentials(),
+        clientHeaders: buildExecutorClientHeaders(
+          clientRawRequest?.headers,
+          userAgent,
+          provider === "codex" ? body : undefined
+        ),
+        sourceFormat,
+        extendedContext,
+        signal: streamController.signal,
+        preflightCache,
+        log,
+      });
+      if (wirePreflight.status !== "admit") {
+        throw new WirePayloadPreflightError(wirePreflight.result);
+      }
+
       updatePendingScope(pendingScope, {
         providerRequest: bodyToSend,
         stage: "payload_prepared",
@@ -2756,9 +2800,34 @@ async function handleChatCoreImpl(
                   // its 2xx stream, or null. Used both by the early-retry re-open (same body)
                   // and the mid-stream continuation (assistant-prefilled body).
                   const runUpstreamStream = async (
-                    body: unknown
+                    continuationBody: unknown
                   ): Promise<ReadableStream<Uint8Array> | null> => {
                     try {
+                      // Both callers (early-retry `bodyToSend` and `makeContinuationBody(bodyToSend, ...)`)
+                      // already operate on the post-`prepareUpstreamBody` payload — do NOT re-run
+                      // `prepareUpstreamBody` here so payload rules, tool truncation, and prompt-cache
+                      // injection execute strictly once.
+                      const continuationPreflight = await enforceWirePayloadContextPreflight({
+                        executor,
+                        bodyToSend: continuationBody,
+                        provider,
+                        modelToCall,
+                        stream: upstreamStream,
+                        credentials: execCreds,
+                        clientHeaders: buildExecutorClientHeaders(
+                          clientRawRequest?.headers,
+                          userAgent,
+                          provider === "codex" ? (continuationBody as Record<string, unknown>) : undefined
+                        ),
+                        sourceFormat,
+                        extendedContext,
+                        signal: streamController.signal,
+                        preflightCache,
+                        log,
+                      });
+                      if (continuationPreflight.status !== "admit") {
+                        return null;
+                      }
                       const retryRaw = await executeWithUpstreamStartTimeout({
                         executor,
                         provider,
@@ -2769,7 +2838,7 @@ async function handleChatCoreImpl(
                           runWithCapture(providerRequestCapture, () =>
                             executor.execute({
                               model: modelToCall,
-                              body,
+                              body: continuationBody,
                               stream: upstreamStream,
                               credentials: execCreds,
                               signal,
@@ -2779,7 +2848,7 @@ async function handleChatCoreImpl(
                               clientHeaders: buildExecutorClientHeaders(
                                 clientRawRequest?.headers,
                                 userAgent,
-                                provider === "codex" ? body : undefined
+                                provider === "codex" ? continuationBody : undefined
                               ),
                               onCredentialsRefreshed,
                               skipUpstreamRetry,
@@ -3085,6 +3154,9 @@ async function handleChatCoreImpl(
     }
   } catch (error) {
     trackPendingRequest(model, provider, connectionId, false);
+    if (isWirePayloadPreflightError(error)) {
+      return error.result;
+    }
     if (isSemaphoreCapacityError(error)) {
       appendRequestLog({
         model,
@@ -3365,21 +3437,50 @@ async function handleChatCoreImpl(
       // stay aligned if this block ever runs after a path that mutates body.model (e.g. fallback).
       try {
         const retryModelId = String(translatedBody.model || effectiveModel);
+        const retryExecCreds = getExecutionCredentials();
+        const retryBodyToSend = await prepareUpstreamBody({
+          translatedBody,
+          modelToCall: retryModelId,
+          provider,
+          targetFormat,
+          credentials: retryExecCreds,
+          log,
+          bypassDefaultToolLimit: isOpencodeClient,
+        });
+        const retryClientHeaders = buildExecutorClientHeaders(
+          clientRawRequest?.headers,
+          userAgent,
+          provider === "codex" ? body : undefined
+        );
+        const retryPreflight = await enforceWirePayloadContextPreflight({
+          executor,
+          bodyToSend: retryBodyToSend,
+          provider,
+          modelToCall: retryModelId,
+          stream: upstreamStream,
+          credentials: retryExecCreds,
+          clientHeaders: retryClientHeaders,
+          sourceFormat,
+          extendedContext,
+          signal: streamController.signal,
+          preflightCache,
+          log,
+        });
+        if (retryPreflight.status !== "admit") {
+          trackPendingRequest(model, provider, connectionId, false);
+          return retryPreflight.result;
+        }
         const retryResult = await runWithCapture(providerRequestCapture, () =>
           executor.execute({
             model: retryModelId,
-            body: translatedBody,
+            body: retryBodyToSend,
             stream: upstreamStream,
-            credentials: getExecutionCredentials(),
+            credentials: retryExecCreds,
             signal: streamController.signal,
             log,
             extendedContext,
             upstreamExtraHeaders: buildUpstreamHeadersForExecute(retryModelId),
-            clientHeaders: buildExecutorClientHeaders(
-              clientRawRequest?.headers,
-              userAgent,
-              provider === "codex" ? body : undefined
-            ),
+            clientHeaders: retryClientHeaders,
             onCredentialsRefreshed,
             skipUpstreamRetry: isCombo,
             contextEditing: { enabled: contextEditingEnabled },

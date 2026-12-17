@@ -169,6 +169,7 @@
       "tests/unit/complexity-aware-scoring-wiring.test.ts",
       "tests/unit/context-overflow-stream-400.test.ts",
       "tests/unit/context-pinning-tool-calls.test.ts",
+      "tests/unit/context-preflight-integration.test.ts",
       "tests/unit/cooldown-epoch-string-3954.test.ts",
       "tests/unit/correctness/combo.property.test.ts",
       "tests/unit/correctness/sanitizers.property.test.ts",

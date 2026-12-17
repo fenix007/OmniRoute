@@ -546,6 +546,52 @@ export class BaseExecutor {
     }
   }
 
+  /**
+   * True when `prepareWireBodyForPreflight()` accurately mirrors the payload
+   * mutations performed inside `execute()` prior to network dispatch.
+   * Subclasses that override `execute()` but still delegate payload transforms
+   * to `super.execute()` / `this.transformRequest()` opt in explicitly; custom
+   * web-session executors remain false (Option 3 droppable-tool fallback).
+   */
+  get supportsWireBodyPreflight(): boolean {
+    return this.execute === BaseExecutor.prototype.execute;
+  }
+
+  async prepareWireBodyForPreflight(input: {
+    model: string;
+    body: unknown;
+    stream: boolean;
+    credentials: ProviderCredentials;
+    clientHeaders?: Record<string, string> | null;
+    log?: ExecutorLog | null;
+  }): Promise<unknown> {
+    const requestCredentials = withForcedResponsesUpstream(
+      this.provider,
+      input.body,
+      input.credentials
+    ) as ProviderCredentials;
+    const clonedBody =
+      input.body && typeof input.body === "object" ? structuredClone(input.body) : input.body;
+    const rawTransformedBody = await this.transformRequest(
+      input.model,
+      clonedBody,
+      input.stream,
+      requestCredentials
+    );
+    let transformedBody = sanitizeReasoningEffortForProvider(
+      rawTransformedBody,
+      this.provider,
+      input.model,
+      input.log
+    );
+    if (this.provider === "groq") {
+      transformedBody = stripGroqUnsupportedFields(
+        transformedBody as Record<string, unknown>
+      ) as typeof transformedBody;
+    }
+    return transformedBody;
+  }
+
   async execute(input: ExecuteInput) {
     const {
       model,

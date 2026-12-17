@@ -34,6 +34,7 @@ import {
   EMPTY_RESPONSE_RETRY_EXHAUSTED,
 } from "@omniroute/open-sse/services/combo/emptyResponseRetryBudget.ts";
 import { isHeapPressureResponse } from "@omniroute/open-sse/utils/heapPressure.ts";
+import { createContextPreflightCache, isContextLengthExceededResponse, recordDirectContextRejectionUsageIfNeeded, resolveLocalComboErrorCode, runSingleModelContextPreflight } from "./chatPreflight";
 import { getImageModelEntry } from "@omniroute/open-sse/config/imageRegistry.ts";
 import { acceptHeaderForcesStream } from "@omniroute/open-sse/utils/aiSdkCompat.ts";
 import { applyNoThinkingAlias } from "@omniroute/open-sse/utils/noThinkingAlias.ts";
@@ -672,6 +673,7 @@ export async function handleChat(
       log.error("AUTO", "Failed to create virtual auto-combo", { err });
     }
   }
+  const preflightCache = createContextPreflightCache();
   if (combo) {
     log.info(
       "CHAT",
@@ -825,6 +827,7 @@ export async function handleChat(
             providerId: target?.providerId ?? null,
             correlationId: reqId,
             emptyResponseBudget,
+            preflightCache, preflightCombo: combo,
             modelPinned: (target as any)?.modelPinned ?? false,
             modelAbortSignal: target?.modelAbortSignal ?? null,
             excludeConnectionIds: target?.excludeConnectionIds,
@@ -851,6 +854,7 @@ export async function handleChat(
       relayOptions,
       signal: request?.signal ?? null,
       correlationId: reqId,
+      requestHeaders: clientRawRequest?.headers ?? request?.headers ?? null, endpointPath: clientRawRequest?.endpoint ?? null, preflightCache,
     });
 
     // Global fallback (#689) can recover upstream exhaustion, not local heap pressure.
@@ -858,6 +862,7 @@ export async function handleChat(
       !response.ok &&
       [502, 503].includes(response.status) &&
       !isHeapPressureResponse(response) &&
+      !isContextLengthExceededResponse(response) &&
       typeof (settings as any)?.globalFallbackModel === "string" &&
       (settings as any).globalFallbackModel.trim()
     ) {
@@ -881,6 +886,7 @@ export async function handleChat(
             sessionSource: sessionIdentity.source,
             emergencyFallbackTried: true,
             forceLiveComboTest: isComboLiveTest,
+            preflightCache, preflightCombo: combo,
           },
           combo.strategy,
           true
@@ -923,7 +929,7 @@ export async function handleChat(
             comboName: combo.name,
             reason: response.status === 499 ? await readResponseErrorReason(response) : null,
             diagnostics: await readRejectedComboDiagnostics(response),
-            localErrorCode: isHeapPressureResponse(response) ? "heap_pressure" : null,
+            localErrorCode: resolveLocalComboErrorCode(response),
           }),
           comboName: combo.name,
           apiKeyId: apiKeyInfo?.id ?? null,
@@ -954,6 +960,7 @@ export async function handleChat(
       forcedConnectionId: requestedConnectionId,
       correlationId: reqId,
       emptyResponseBudget,
+      preflightCache,
     },
     null,
     false
@@ -1045,7 +1052,7 @@ async function handleSingleModelChat(
             allowRateLimitedConnection: target?.allowRateLimitedConnection === true,
             providerId: target?.providerId ?? null,
             correlationId: runtimeOptions?.correlationId ?? null,
-            emptyResponseBudget,
+            emptyResponseBudget, preflightCache: runtimeOptions.preflightCache ?? null, preflightCombo: redirectCombo,
           },
           target?.effectiveComboStrategy ?? redirectCombo.strategy ?? "priority",
           false
@@ -1056,7 +1063,7 @@ async function handleSingleModelChat(
       allCombos: [],
       relayOptions: undefined,
       signal: request?.signal ?? null,
-      correlationId: runtimeOptions?.correlationId ?? null,
+      correlationId: runtimeOptions?.correlationId ?? null, requestHeaders: clientRawRequest?.headers ?? request?.headers ?? null, endpointPath: clientRawRequest?.endpoint ?? null, preflightCache: runtimeOptions.preflightCache ?? null,
     });
   }
 
@@ -1095,6 +1102,8 @@ async function handleSingleModelChat(
       EMPTY_RESPONSE_RETRY_EXHAUSTED
     ).response;
   if (emptyResponseBudget.isExhausted(provider, model)) return emptyResponseLimitResponse();
+  const preflightReject = await runSingleModelContextPreflight({ body, modelStr, provider, model, sourceFormat, extendedContext, endpointPath: clientRawRequest?.endpoint ?? null, requestHeaders: clientRawRequest?.headers ?? request?.headers ?? null, isCombo, comboName, combo: runtimeOptions.preflightCombo ?? null, apiKeyId: apiKeyInfo?.id ?? null, apiKeyName: apiKeyInfo?.name ?? null, correlationId: runtimeOptions?.correlationId ?? null, startTime: telemetry?.startTime, signal: runtimeOptions.modelAbortSignal ?? request?.signal ?? null, preflightCache: runtimeOptions.preflightCache ?? null, log });
+  if (preflightReject) return preflightReject;
 
   const forceLiveComboTest = runtimeOptions.forceLiveComboTest === true;
   const bypassProviderQuotaPolicy = hasProviderQuotaBypassScope(apiKeyInfo?.scopes);
@@ -1326,6 +1335,7 @@ async function handleSingleModelChat(
           );
         }
       }
+      if (requestBody !== body || effectiveModel !== model) { const postTransformReject = await runSingleModelContextPreflight({ body: requestBody, modelStr: `${provider}/${effectiveModel}`, provider, model: effectiveModel, sourceFormat, extendedContext, endpointPath: clientRawRequest?.endpoint ?? null, requestHeaders: clientRawRequest?.headers ?? request?.headers ?? null, providerSpecificData: credentials?.providerSpecificData ?? null, isCombo, comboName, combo: runtimeOptions.preflightCombo ?? null, apiKeyId: apiKeyInfo?.id ?? null, apiKeyName: apiKeyInfo?.name ?? null, correlationId: runtimeOptions?.correlationId ?? null, startTime: telemetry?.startTime, signal: runtimeOptions.modelAbortSignal ?? request?.signal ?? null, preflightCache: runtimeOptions.preflightCache ?? null, log }); if (postTransformReject) return postTransformReject; }
       const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
       const storeEnabled = isOpenAIResponsesStoreEnabled(
         refreshedCredentials?.providerSpecificData ?? credentials?.providerSpecificData
@@ -1394,10 +1404,12 @@ async function handleSingleModelChat(
           skipUpstreamRetry: runtimeOptions.skipUpstreamRetry ?? false,
           correlationId: runtimeOptions?.correlationId ?? null,
           modelPinned: runtimeOptions?.modelPinned ?? false,
+          preflightCache: runtimeOptions.preflightCache ?? null,
         },
         runtimeOptions
       );
       if (telemetry) telemetry.endPhase();
+      if (isContextLengthExceededResponse(result.response)) { await recordDirectContextRejectionUsageIfNeeded({ isCombo, model: effectiveModel, requestedModel: body?.model || modelStr, provider, endpoint: clientRawRequest?.endpoint ?? null, apiKeyId: apiKeyInfo?.id ?? null, apiKeyName: apiKeyInfo?.name ?? null, correlationId: runtimeOptions?.correlationId ?? null, startTime: telemetry?.startTime }); return result.response; }
       if (isHeapPressureResponse(result.response) || isProviderCircuitOpenResult(result.response, String(result.error || "")) || result.errorCode === TOKEN_LIMIT_ERROR_CODE) return result.response;
       lastAttemptedConnectionId = credentials.connectionId;
       if (!isLocalPreUpstreamFailure(result)) upstreamAttempted = true;

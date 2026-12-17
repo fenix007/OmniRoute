@@ -158,6 +158,22 @@ export class OpencodeExecutor extends BaseExecutor {
     return `${fingerprint.slice(0, 8)}…`;
   }
 
+  override get supportsWireBodyPreflight(): boolean {
+    return this.execute === OpencodeExecutor.prototype.execute;
+  }
+
+  override async prepareWireBodyForPreflight(
+    input: Parameters<BaseExecutor["prepareWireBodyForPreflight"]>[0]
+  ): Promise<unknown> {
+    const prevFormat = this._requestFormat;
+    this._requestFormat = getModelTargetFormat(this.provider, input.model) || "openai";
+    try {
+      return await super.prepareWireBodyForPreflight(input);
+    } finally {
+      this._requestFormat = prevFormat;
+    }
+  }
+
   async execute(input: ExecuteInput) {
     this._requestFormat = getModelTargetFormat(this.provider, input.model) || "openai";
     try {

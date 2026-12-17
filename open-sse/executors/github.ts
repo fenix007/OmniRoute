@@ -213,6 +213,10 @@ export class GithubExecutor extends BaseExecutor {
     return end === messages.length ? messages : messages.slice(0, end);
   }
 
+  override get supportsWireBodyPreflight(): boolean {
+    return this.execute === GithubExecutor.prototype.execute;
+  }
+
   async execute(input: ExecuteInput) {
     const result = await super.execute(input);
     if (!result || !result.response) return result;

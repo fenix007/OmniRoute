@@ -7,6 +7,18 @@
  */
 
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
+import type { ContextPreflightCache, HeaderBag } from "../contextPreflight.ts";
+import type { CompressionConfig, CompressionPipelineStep } from "../compression/types.ts";
+
+export interface CompressionResolutionDeps {
+  getCompressionSettings?: () => Promise<CompressionConfig | null> | CompressionConfig | null;
+  listCompressionCombos?: () =>
+    | Promise<Array<{ id: string; pipeline: CompressionPipelineStep[] }>>
+    | Array<{ id: string; pipeline: CompressionPipelineStep[] }>;
+  getCompressionComboForRoutingCombo?: (
+    routingComboId: string
+  ) => { id: string; pipeline: CompressionPipelineStep[] } | null;
+}
 
 export const RESET_WINDOW_NAMES = ["weekly", "session", "monthly"] as const;
 
@@ -104,6 +116,10 @@ export type HandleComboChatOptions = {
   signal?: AbortSignal | null;
   apiKeyAllowedConnections?: string[] | null;
   nesting?: ComboNestingContext | null;
+  requestHeaders?: HeaderBag;
+  endpointPath?: string | null;
+  preflightCache?: ContextPreflightCache | null;
+  compressionDeps?: CompressionResolutionDeps | null;
 };
 
 export type HandleRoundRobinOptions = Omit<

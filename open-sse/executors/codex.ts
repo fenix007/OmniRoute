@@ -710,14 +710,23 @@ export class CodexExecutor extends BaseExecutor {
     super("codex", PROVIDERS.codex);
   }
 
-  async execute(input: ExecuteInput) {
+  override get supportsWireBodyPreflight(): boolean {
+    return this.execute === CodexExecutor.prototype.execute;
+  }
+
+  private prepareCodexInputBody(input: {
+    model: string;
+    body: unknown;
+    credentials: ProviderCredentials;
+    clientHeaders?: Record<string, string> | null;
+  }): unknown {
     const isResponsesLite = isCodexResponsesLiteRequest(input.body, input.clientHeaders);
     const liteBody = enforceCodexResponsesLiteParallelToolCalls(
       input.body,
       input.clientHeaders,
       input.model
     );
-    const requestBody = ensureCodexCompactionWebSearchTool(liteBody, {
+    return ensureCodexCompactionWebSearchTool(liteBody, {
       isResponsesLite,
       isNativeCompact: isCompactResponsesEndpoint(input.credentials?.requestEndpointPath),
       turnMetadataHeader: getHeaderValueCaseInsensitive(
@@ -725,6 +734,35 @@ export class CodexExecutor extends BaseExecutor {
         "x-codex-turn-metadata"
       ),
     });
+  }
+
+  override async prepareWireBodyForPreflight(input: {
+    model: string;
+    body: unknown;
+    stream: boolean;
+    credentials: ProviderCredentials;
+    clientHeaders?: Record<string, string> | null;
+    log?: ExecutorLog | null;
+  }): Promise<unknown> {
+    const preparedBody = this.prepareCodexInputBody(input);
+    const isWs = isCodexResponsesWebSocketRequired(input.model, input.credentials);
+    const transformed = (await super.prepareWireBodyForPreflight({
+      ...input,
+      body: preparedBody,
+      stream: isWs ? true : input.stream,
+    })) as Record<string, unknown>;
+    if (isWs && transformed && typeof transformed === "object") {
+      transformed.model = getCodexUpstreamModel(
+        (transformed.model as string | undefined) || input.model
+      );
+      delete transformed.stream;
+      delete transformed.stream_options;
+    }
+    return transformed;
+  }
+
+  async execute(input: ExecuteInput) {
+    const requestBody = this.prepareCodexInputBody(input);
     const requestInput = requestBody === input.body ? input : { ...input, body: requestBody };
     const sessionId = resolveSessionIdentity(
       requestInput.body,

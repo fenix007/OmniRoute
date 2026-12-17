@@ -1,10 +1,13 @@
-import type { ComboAccountSelection } from "@omniroute/open-sse/services/combo/types.ts";
+import type { ComboAccountSelection, ComboLike } from "@omniroute/open-sse/services/combo/types.ts";
 import type { EmptyResponseRetryBudget } from "@omniroute/open-sse/services/combo/emptyResponseRetryBudget.ts";
+import type { ContextPreflightCache } from "@omniroute/open-sse/services/contextPreflight.ts";
 import type { SessionSource } from "@/lib/usage/sessionRouting";
 
 /** Server-derived selection and retry context carried across combo dispatches. */
 export type ChatRuntimeOptions = ComboAccountSelection & {
   emptyResponseBudget?: EmptyResponseRetryBudget;
+  preflightCache?: ContextPreflightCache | null;
+  preflightCombo?: ComboLike | null;
   emergencyFallbackTried?: boolean;
   forceLiveComboTest?: boolean;
   sessionId?: string | null;

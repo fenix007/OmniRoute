@@ -821,6 +821,10 @@ export class DefaultExecutor extends BaseExecutor {
     return super.needsRefresh(credentials);
   }
 
+  override get supportsWireBodyPreflight(): boolean {
+    return this.execute === DefaultExecutor.prototype.execute;
+  }
+
   async execute(input: ExecuteInput) {
     const pool = this.getPool();
     if (!pool) return super.execute(input);

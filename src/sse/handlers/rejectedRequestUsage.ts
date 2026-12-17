@@ -57,11 +57,22 @@ export function describeRejectedComboFailure({
   comboName: string;
   reason?: string | null;
   diagnostics?: ComboDiagnostics | null;
-  localErrorCode?: "heap_pressure" | null;
+  localErrorCode?: "heap_pressure" | "context_length_exceeded" | null;
 }): string {
   const prefix = `[${status}] Combo "${comboName}"`;
   if (status === 503 && localErrorCode === "heap_pressure") {
     return `${prefix} rejected — router memory protection (heap_pressure); retry shortly`;
+  }
+  if (status === 400 && localErrorCode === "context_length_exceeded") {
+    const summary = `${prefix} rejected — input exceeds context window (context_length_exceeded)`;
+    if (!diagnostics) return summary;
+    const safe = sanitizeComboDiagnostics(diagnostics);
+    return `${summary}; diagnostics=${JSON.stringify({
+      poolSize: safe.poolSize,
+      attempted: safe.attempted,
+      excluded: safe.excluded,
+      terminalReason: safe.terminalReason,
+    })}`;
   }
   if (status !== 499) {
     const summary = `${prefix} failed — all targets exhausted`;
