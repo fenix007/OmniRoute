@@ -10,6 +10,31 @@ interface TerminalState {
   usage?: unknown;
 }
 
+function buildTerminalFailureError(
+  failure: NonNullable<TerminalState["upstreamError"]>
+): Record<string, unknown> {
+  const isContextLengthExceeded =
+    typeof failure.code === "string" &&
+    failure.code.trim().toLowerCase() === "context_length_exceeded";
+  const failureCode = isContextLengthExceeded
+    ? "context_length_exceeded"
+    : String(failure.status ?? "");
+  const failureType =
+    isContextLengthExceeded && typeof failure.type === "string" && failure.type.trim()
+      ? failure.type.trim()
+      : undefined;
+  const failureStatusCode =
+    typeof failure.status === "number" && Number.isFinite(failure.status)
+      ? Math.trunc(failure.status)
+      : undefined;
+  return {
+    code: failureCode,
+    ...(failureType ? { type: failureType } : {}),
+    ...(failureStatusCode !== undefined ? { status_code: failureStatusCode } : {}),
+    message: buildErrorBody(failure.status || 502, String(failure.message ?? "")).error.message,
+  };
+}
+
 // Preserve the frozen output ordering and success contract; failures have their own terminal.
 export function sendCompleted(
   state: TerminalState,
@@ -22,35 +47,13 @@ export function sendCompleted(
     .sort((left, right) => left.output_index - right.output_index || left.seq - right.seq)
     .map(({ item }) => item);
   const failure = state.upstreamError;
-  const isContextLengthExceeded =
-    typeof failure?.code === "string" &&
-    failure.code.trim().toLowerCase() === "context_length_exceeded";
-  const failureCode = isContextLengthExceeded
-    ? "context_length_exceeded"
-    : String(failure?.status ?? "");
-  const failureType =
-    isContextLengthExceeded && typeof failure?.type === "string" && failure.type.trim()
-      ? failure.type.trim()
-      : undefined;
-  const failureStatusCode =
-    typeof failure?.status === "number" && Number.isFinite(failure.status)
-      ? Math.trunc(failure.status)
-      : undefined;
   const response: Record<string, unknown> = {
     id: state.responseId,
     object: "response",
     created_at: state.created,
     status: failure ? "failed" : "completed",
     background: false,
-    error: failure
-      ? {
-          code: failureCode,
-          ...(failureType ? { type: failureType } : {}),
-          ...(failureStatusCode !== undefined ? { status_code: failureStatusCode } : {}),
-          message: buildErrorBody(failure.status || 502, String(failure.message ?? "")).error
-            .message,
-        }
-      : null,
+    error: failure ? buildTerminalFailureError(failure) : null,
     output,
   };
   if (state.model) response.model = state.model;

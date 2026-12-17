@@ -159,6 +159,21 @@ export function extractResponsesReasoningSummaryText(item) {
     .join("");
 }
 
+const GENERIC_FAILURE_CODES = new Set(["", "server_error", "upstream_error", "bad_gateway"]);
+
+function classifyFallbackUpstreamFailure(code, errorType, explicitStatus, fallbackType) {
+  const status = explicitStatus ?? 502;
+  const type = errorType || fallbackType;
+  const overloadCode =
+    status >= 500 ? resolveExplicitOverloadStreamErrorCode(code, errorType) : null;
+  return {
+    status,
+    type,
+    fallbackCode: overloadCode || "bad_gateway",
+    canonicalCode: overloadCode || null,
+  };
+}
+
 function classifyUpstreamFailure(code, errorType, explicitStatus, message, fallbackType) {
   // Preserve upstream error semantics with strict precedence:
   // 1. Explicit 429 or rate_limit / TPM / RPM / quota markers → 429
@@ -167,54 +182,43 @@ function classifyUpstreamFailure(code, errorType, explicitStatus, message, fallb
   // 4. context_length_exceeded / context window overflow → 400 context_length_exceeded
   // 5. Explicit HTTP error status or 502 fallback
   const normalizedCode = code.toLowerCase();
-  const isRateLimit = explicitStatus === 429 || isStreamRateLimitMessage(code, errorType, message);
-  const isAuthFailure = explicitStatus === 401 || explicitStatus === 403;
-  const isContextOverflow =
-    !isRateLimit &&
-    !isNonOverflowExplicitStatus(explicitStatus) &&
-    isStreamContextOverflowMessage(message, code, errorType);
-  const terminalClientCode =
-    !isRateLimit && !isAuthFailure && !isContextOverflow
-      ? resolveTerminalClientStreamErrorCode(code, errorType, message)
-      : null;
-  const isGenericCode =
-    !normalizedCode ||
-    normalizedCode === "server_error" ||
-    normalizedCode === "upstream_error" ||
-    normalizedCode === "bad_gateway";
-  let status: number;
-  let type: string;
-  let fallbackCode: string;
-  let canonicalCode: string | null = null;
-  if (isRateLimit) {
-    status = 429;
-    type = "rate_limit_error";
-    fallbackCode = "rate_limit_exceeded";
-    if (isGenericCode) canonicalCode = "rate_limit_exceeded";
-  } else if (isAuthFailure) {
-    status = explicitStatus;
-    type = explicitStatus === 401 ? "authentication_error" : "permission_error";
-    fallbackCode = explicitStatus === 401 ? "invalid_authentication" : "permission_denied";
-  } else if (isContextOverflow) {
-    status = 400;
-    type = "invalid_request_error";
-    fallbackCode = "context_length_exceeded";
-    canonicalCode = "context_length_exceeded";
-  } else if (terminalClientCode) {
-    status = 400;
-    type = "invalid_request_error";
-    fallbackCode = terminalClientCode;
-    canonicalCode = terminalClientCode;
-  } else {
-    status = explicitStatus ?? 502;
-    type = errorType || fallbackType;
-    const overloadCode =
-      status >= 500 ? resolveExplicitOverloadStreamErrorCode(code, errorType) : null;
-    fallbackCode = overloadCode || "bad_gateway";
-    if (overloadCode) canonicalCode = overloadCode;
+  if (explicitStatus === 429 || isStreamRateLimitMessage(code, errorType, message)) {
+    return {
+      status: 429,
+      type: "rate_limit_error",
+      fallbackCode: "rate_limit_exceeded",
+      canonicalCode: GENERIC_FAILURE_CODES.has(normalizedCode) ? "rate_limit_exceeded" : null,
+    };
   }
-
-  return { status, type, fallbackCode, canonicalCode };
+  if (explicitStatus === 401 || explicitStatus === 403) {
+    return {
+      status: explicitStatus,
+      type: explicitStatus === 401 ? "authentication_error" : "permission_error",
+      fallbackCode: explicitStatus === 401 ? "invalid_authentication" : "permission_denied",
+      canonicalCode: null,
+    };
+  }
+  if (
+    !isNonOverflowExplicitStatus(explicitStatus) &&
+    isStreamContextOverflowMessage(message, code, errorType)
+  ) {
+    return {
+      status: 400,
+      type: "invalid_request_error",
+      fallbackCode: "context_length_exceeded",
+      canonicalCode: "context_length_exceeded",
+    };
+  }
+  const terminalClientCode = resolveTerminalClientStreamErrorCode(code, errorType, message);
+  if (terminalClientCode) {
+    return {
+      status: 400,
+      type: "invalid_request_error",
+      fallbackCode: terminalClientCode,
+      canonicalCode: terminalClientCode,
+    };
+  }
+  return classifyFallbackUpstreamFailure(code, errorType, explicitStatus, fallbackType);
 }
 
 function upstreamErrorObject(data) {

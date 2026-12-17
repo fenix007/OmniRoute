@@ -476,6 +476,130 @@ async function consumeWithAuthRetry(
   return { connection: refreshedConnection, response };
 }
 
+function enforceActiveResetCreditBackoff(
+  trimmedId: string,
+  initialFingerprint: string,
+  backoffMs: number,
+  isCurrentGeneration: () => boolean
+): void {
+  if (backoffMs <= 0) return;
+  const activeBackoff = getCodexResetCreditFailureBackoff(trimmedId);
+  if (!activeBackoff) return;
+  if (activeBackoff.tokenFingerprint === initialFingerprint) {
+    throw new CodexResetCreditError(
+      502,
+      "codex_reset_credit_upstream_error",
+      "Codex reset-credit API request failed.",
+      { upstreamStatus: activeBackoff.upstreamStatus, fromBackoff: true }
+    );
+  }
+  if (isCurrentGeneration()) {
+    clearCodexResetCreditFailureBackoff(trimmedId);
+  }
+}
+
+function recordAndThrowResetCreditUpstreamError(
+  trimmedId: string,
+  upstreamStatus: number | null,
+  tokenFingerprint: string,
+  backoffMs: number,
+  isCurrentGeneration: () => boolean
+): never {
+  if (backoffMs > 0 && isCurrentGeneration()) {
+    setCodexResetCreditFailureBackoff(trimmedId, {
+      upstreamStatus,
+      tokenFingerprint,
+      backoffMs,
+    });
+  }
+  throw new CodexResetCreditError(
+    502,
+    "codex_reset_credit_upstream_error",
+    "Codex reset-credit API request failed.",
+    { upstreamStatus, fromBackoff: false }
+  );
+}
+
+async function fetchResetCreditsListPayload(
+  trimmedId: string,
+  connection: CodexConnectionLike,
+  backoffMs: number,
+  isCurrentGeneration: () => boolean
+): Promise<{ fetchedConnection: CodexConnectionLike; response: Response; payload: unknown }> {
+  try {
+    const fetched = await fetchResetCreditsWithAuthRetry(connection, true);
+    const attemptFingerprint = fingerprintToken(fetched.connection.accessToken);
+    try {
+      const payload = await readResponsePayload(fetched.response);
+      return { fetchedConnection: fetched.connection, response: fetched.response, payload };
+    } catch {
+      throw new CodexResetCreditUpstreamFetchError(
+        fetched.response.ok ? null : fetched.response.status,
+        attemptFingerprint
+      );
+    }
+  } catch (upstreamError) {
+    if (upstreamError instanceof CodexResetCreditUpstreamFetchError) {
+      recordAndThrowResetCreditUpstreamError(
+        trimmedId,
+        upstreamError.upstreamStatus,
+        upstreamError.tokenFingerprint,
+        backoffMs,
+        isCurrentGeneration
+      );
+    }
+    throw upstreamError;
+  }
+}
+
+async function executeListCodexResetCredits(
+  trimmedId: string,
+  isCurrentGeneration: () => boolean
+): Promise<CodexResetCreditList> {
+  try {
+    const connection = await loadCodexConnection(trimmedId);
+    const initialFingerprint = fingerprintToken(connection.accessToken);
+    const backoffMs = resolveFailureBackoffMs();
+    enforceActiveResetCreditBackoff(trimmedId, initialFingerprint, backoffMs, isCurrentGeneration);
+
+    const { fetchedConnection, response, payload } = await fetchResetCreditsListPayload(
+      trimmedId,
+      connection,
+      backoffMs,
+      isCurrentGeneration
+    );
+
+    if (!response.ok) {
+      const failureBackoffMs = resolveUpstreamFailureBackoffMs(response);
+      recordAndThrowResetCreditUpstreamError(
+        trimmedId,
+        response.status,
+        fingerprintToken(fetchedConnection.accessToken),
+        failureBackoffMs,
+        isCurrentGeneration
+      );
+    }
+
+    const credits = parseAvailableResetCredits(payload);
+    const value = {
+      availableCount: credits.length,
+      credits: credits.map(({ expiresAt }) => ({ expiresAt })),
+    };
+    if (isCurrentGeneration()) {
+      clearCodexResetCreditFailureBackoff(trimmedId);
+      setCachedCodexResetCredits(trimmedId, value);
+    }
+    return value;
+  } catch (error) {
+    if (error instanceof CodexResetCreditError) throw error;
+    throw new CodexResetCreditError(
+      500,
+      "codex_reset_credit_list_failed",
+      "Failed to load Codex reset credits."
+    );
+  }
+}
+
 export function listCodexResetCredits(connectionId: string): Promise<CodexResetCreditList> {
   if (!connectionId || typeof connectionId !== "string" || !connectionId.trim()) {
     return Promise.reject(
@@ -490,100 +614,7 @@ export function listCodexResetCredits(connectionId: string): Promise<CodexResetC
   const generation = getListGeneration(trimmedId);
   const isCurrentGeneration = () => getListGeneration(trimmedId) === generation;
 
-  const task = (async (): Promise<CodexResetCreditList> => {
-    try {
-      const connection = await loadCodexConnection(trimmedId);
-      const initialFingerprint = fingerprintToken(connection.accessToken);
-      const backoffMs = resolveFailureBackoffMs();
-
-      if (backoffMs > 0) {
-        const activeBackoff = getCodexResetCreditFailureBackoff(trimmedId);
-        if (activeBackoff) {
-          if (activeBackoff.tokenFingerprint === initialFingerprint) {
-            throw new CodexResetCreditError(
-              502,
-              "codex_reset_credit_upstream_error",
-              "Codex reset-credit API request failed.",
-              { upstreamStatus: activeBackoff.upstreamStatus, fromBackoff: true }
-            );
-          }
-          if (isCurrentGeneration()) {
-            clearCodexResetCreditFailureBackoff(trimmedId);
-          }
-        }
-      }
-
-      let fetchedConnection: CodexConnectionLike;
-      let response: Response;
-      let payload: unknown;
-      try {
-        const fetched = await fetchResetCreditsWithAuthRetry(connection, true);
-        fetchedConnection = fetched.connection;
-        response = fetched.response;
-        const attemptFingerprint = fingerprintToken(fetchedConnection.accessToken);
-        try {
-          payload = await readResponsePayload(response);
-        } catch {
-          throw new CodexResetCreditUpstreamFetchError(
-            response.ok ? null : response.status,
-            attemptFingerprint
-          );
-        }
-      } catch (upstreamError) {
-        if (upstreamError instanceof CodexResetCreditUpstreamFetchError) {
-          if (backoffMs > 0 && isCurrentGeneration()) {
-            setCodexResetCreditFailureBackoff(trimmedId, {
-              upstreamStatus: upstreamError.upstreamStatus,
-              tokenFingerprint: upstreamError.tokenFingerprint,
-              backoffMs,
-            });
-          }
-          throw new CodexResetCreditError(
-            502,
-            "codex_reset_credit_upstream_error",
-            "Codex reset-credit API request failed.",
-            { upstreamStatus: upstreamError.upstreamStatus, fromBackoff: false }
-          );
-        }
-        throw upstreamError;
-      }
-
-      if (!response.ok) {
-        const failureBackoffMs = resolveUpstreamFailureBackoffMs(response);
-        if (failureBackoffMs > 0 && isCurrentGeneration()) {
-          setCodexResetCreditFailureBackoff(trimmedId, {
-            upstreamStatus: response.status,
-            tokenFingerprint: fingerprintToken(fetchedConnection.accessToken),
-            backoffMs: failureBackoffMs,
-          });
-        }
-        throw new CodexResetCreditError(
-          502,
-          "codex_reset_credit_upstream_error",
-          "Codex reset-credit API request failed.",
-          { upstreamStatus: response.status, fromBackoff: false }
-        );
-      }
-
-      const credits = parseAvailableResetCredits(payload);
-      const value = {
-        availableCount: credits.length,
-        credits: credits.map(({ expiresAt }) => ({ expiresAt })),
-      };
-      if (isCurrentGeneration()) {
-        clearCodexResetCreditFailureBackoff(trimmedId);
-        setCachedCodexResetCredits(trimmedId, value);
-      }
-      return value;
-    } catch (error) {
-      if (error instanceof CodexResetCreditError) throw error;
-      throw new CodexResetCreditError(
-        500,
-        "codex_reset_credit_list_failed",
-        "Failed to load Codex reset credits."
-      );
-    }
-  })().finally(() => {
+  const task = executeListCodexResetCredits(trimmedId, isCurrentGeneration).finally(() => {
     if (inFlightListRequests.get(trimmedId) === task) {
       inFlightListRequests.delete(trimmedId);
     }

@@ -48,6 +48,49 @@ function getStreamErrorStatusKind(statusCode: number): StreamErrorStatusKind {
   return "server";
 }
 
+function resolveOverflowOrTerminalClientMapping(
+  statusCode: number,
+  normalizedCode: string,
+  normalizedType: string,
+  errorMsg?: string | null
+): StreamErrorStatusMapping | null {
+  if (isNonOverflowExplicitStatus(statusCode)) return null;
+  if (isStreamContextOverflowMessage(errorMsg, normalizedCode, normalizedType)) {
+    return {
+      statusCode: 400,
+      responses: { type: "invalid_request_error", code: "context_length_exceeded" },
+      claude: { type: "invalid_request_error" },
+    };
+  }
+  const terminalClientCode = resolveTerminalClientStreamErrorCode(
+    normalizedCode,
+    normalizedType,
+    errorMsg
+  );
+  if (!terminalClientCode) return null;
+  return {
+    statusCode: 400,
+    responses: { type: "invalid_request_error", code: terminalClientCode },
+    claude: { type: "invalid_request_error" },
+  };
+}
+
+function buildServerErrorStatusMapping(
+  statusCode: number,
+  normalizedCode: string,
+  normalizedType: string
+): StreamErrorStatusMapping {
+  const overloadCode = resolveExplicitOverloadStreamErrorCode(normalizedCode, normalizedType);
+  const serverCode =
+    overloadCode ||
+    (PRESERVED_SERVER_ERROR_CODES.has(normalizedCode) ? normalizedCode : "server_error");
+  return {
+    statusCode,
+    responses: { type: "server_error", code: serverCode },
+    claude: { type: overloadCode ? "overloaded_error" : "api_error" },
+  };
+}
+
 export function getStreamErrorStatusMapping(
   statusCode: number,
   errorCode?: string | null,
@@ -56,27 +99,13 @@ export function getStreamErrorStatusMapping(
 ): StreamErrorStatusMapping {
   const normalizedCode = typeof errorCode === "string" ? errorCode.trim().toLowerCase() : "";
   const normalizedType = typeof errorType === "string" ? errorType.trim().toLowerCase() : "";
-  if (!isNonOverflowExplicitStatus(statusCode)) {
-    if (isStreamContextOverflowMessage(errorMsg, normalizedCode, normalizedType)) {
-      return {
-        statusCode: 400,
-        responses: { type: "invalid_request_error", code: "context_length_exceeded" },
-        claude: { type: "invalid_request_error" },
-      };
-    }
-    const terminalClientCode = resolveTerminalClientStreamErrorCode(
-      normalizedCode,
-      normalizedType,
-      errorMsg
-    );
-    if (terminalClientCode) {
-      return {
-        statusCode: 400,
-        responses: { type: "invalid_request_error", code: terminalClientCode },
-        claude: { type: "invalid_request_error" },
-      };
-    }
-  }
+  const clientOverride = resolveOverflowOrTerminalClientMapping(
+    statusCode,
+    normalizedCode,
+    normalizedType,
+    errorMsg
+  );
+  if (clientOverride) return clientOverride;
 
   switch (getStreamErrorStatusKind(statusCode)) {
     case "rate_limit":
@@ -111,20 +140,8 @@ export function getStreamErrorStatusMapping(
         },
         claude: { type: "invalid_request_error" },
       };
-    case "server": {
-      const overloadCode = resolveExplicitOverloadStreamErrorCode(normalizedCode, normalizedType);
-      const serverCode =
-        overloadCode ||
-        (PRESERVED_SERVER_ERROR_CODES.has(normalizedCode) ? normalizedCode : "server_error");
-      return {
-        statusCode,
-        responses: {
-          type: "server_error",
-          code: serverCode,
-        },
-        claude: { type: overloadCode ? "overloaded_error" : "api_error" },
-      };
-    }
+    case "server":
+      return buildServerErrorStatusMapping(statusCode, normalizedCode, normalizedType);
     default:
       return {
         statusCode,

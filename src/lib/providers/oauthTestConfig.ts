@@ -36,7 +36,7 @@ export const OAUTH_TEST_CONFIG: Record<string, OAuthTestConfig> = {
     extraHeaders: {
       "Content-Type": "application/json",
       originator: "codex_cli_rs",
-      "User-Agent": "codex_cli_rs/0.177.4",
+      "User-Agent": "codex_cli_rs/0.178.0",
     },
     // Minimal invalid body — triggers a fast 400 without consuming quota.
     body: JSON.stringify({ model: "gpt-5.3-codex", input: [], stream: false, store: false }),
