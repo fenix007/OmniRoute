@@ -51,3 +51,37 @@ export function withSelectedConnectionHeader(
     return cloned;
   }
 }
+
+export function withPoolExhaustedHeader(response: Response): Response {
+  if (!response) return response;
+
+  try {
+    response.headers.set("X-OmniRoute-Pool-Exhausted", "1");
+    return response;
+  } catch {
+    const cloned = new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+    cloned.headers.set("X-OmniRoute-Pool-Exhausted", "1");
+    return cloned;
+  }
+}
+
+export function withAccountOverloadHeader(response: Response): Response {
+  if (!response) return response;
+
+  try {
+    response.headers.set("X-OmniRoute-Account-Overload", "1");
+    return response;
+  } catch {
+    const cloned = new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+    cloned.headers.set("X-OmniRoute-Account-Overload", "1");
+    return cloned;
+  }
+}

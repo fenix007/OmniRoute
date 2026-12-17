@@ -10,7 +10,15 @@ import {
   createSSEDataLineNormalizer,
   isKnownNonClaudeStreamPayload,
 } from "../../utils/streamHelpers.ts";
-import { errorResponse } from "../../utils/error.ts";
+import { buildErrorBody, errorResponse, sanitizeErrorMessage } from "../../utils/error.ts";
+import {
+  extractStructuredHttpStatus,
+  isNonOverflowExplicitStatus,
+  isStreamContextOverflowMessage,
+  isStreamRateLimitMessage,
+  resolveExplicitOverloadStreamErrorCode,
+  resolveTerminalClientStreamErrorCode,
+} from "../../utils/contextOverflowPatterns.ts";
 import { frameHasStructuredStreamError } from "../../utils/streamReadiness.ts";
 import { evaluateResponseValidation, type ResponseValidationConfig } from "./responseValidation.ts";
 import { getReasoningTokens } from "../../../src/lib/usage/tokenAccounting.ts";
@@ -76,6 +84,20 @@ export function extractQualityRejectionCancelReason(
   return null;
 }
 
+function buildTypedErrorResponse(
+  status: number,
+  message: string,
+  opts: { code?: string; type?: string } = {}
+): Response {
+  const body = buildErrorBody(status, sanitizeErrorMessage(message));
+  if (opts.code) body.error.code = opts.code;
+  if (opts.type) body.error.type = opts.type;
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 function resolveStructuredStreamErrorStatus(
   error: Record<string, unknown>,
   parsed: Record<string, unknown>,
@@ -83,27 +105,18 @@ function resolveStructuredStreamErrorStatus(
   message: string
 ): number {
   const nested = parsed.response as Record<string, unknown> | undefined;
-  for (const candidate of [
-    error?.status_code,
-    error?.status,
-    nested?.status_code,
-    nested?.status,
-    parsed?.status_code,
-    parsed?.status,
-  ]) {
-    const num = typeof candidate === "number" ? candidate : Number(candidate);
-    if (Number.isFinite(num) && num >= 400 && num <= 599) {
-      return Math.trunc(num);
-    }
+  const explicitStatus = extractStructuredHttpStatus(error, nested, parsed);
+  if (explicitStatus !== null) {
+    return explicitStatus;
   }
-  const haystack = `${code} ${message}`.toLowerCase();
-  const rateLimitMarkers = [
-    "rate_limit",
-    "too_many_requests",
-    "quota_exceeded",
-    "limit has been reached",
-  ];
-  return rateLimitMarkers.some((marker) => haystack.includes(marker)) ? 429 : 502;
+  const errorType = typeof error?.type === "string" ? error.type : "";
+  if (isStreamRateLimitMessage(code, errorType, message)) {
+    return 429;
+  }
+  if (isStreamContextOverflowMessage(message, code, errorType)) {
+    return 400;
+  }
+  return 502;
 }
 
 export function toRetryAfterDisplayValue(value: ComboRetryAfter): string | Date {
@@ -289,12 +302,38 @@ export async function validateResponseQuality(
             (typeof error?.message === "string" && error.message.trim()) ||
             (typeof parsed?.message === "string" && parsed.message.trim()) ||
             "";
-          upstreamErrorCode = code || "streaming_upstream_error";
+          const errorType = typeof error?.type === "string" ? error.type : "";
+          const explicitStatus = extractStructuredHttpStatus(error, nested, parsed);
+          const isRateLimited =
+            explicitStatus === 429 || isStreamRateLimitMessage(code, errorType, rawMessage);
+          const isAuthStatus = explicitStatus === 401 || explicitStatus === 403;
+          const isContextOverflow =
+            !isRateLimited &&
+            !isNonOverflowExplicitStatus(explicitStatus) &&
+            isStreamContextOverflowMessage(rawMessage, code, errorType);
+          const terminalClientCode =
+            !isRateLimited && !isAuthStatus && !isContextOverflow
+              ? resolveTerminalClientStreamErrorCode(code, errorType, rawMessage)
+              : null;
+          const overloadCode =
+            !isRateLimited && !isAuthStatus && !isContextOverflow && !terminalClientCode
+              ? resolveExplicitOverloadStreamErrorCode(code, errorType)
+              : null;
+          upstreamErrorCode = isContextOverflow
+            ? "context_length_exceeded"
+            : terminalClientCode || overloadCode || code || "streaming_upstream_error";
           upstreamErrorMessage =
             rawMessage || "Upstream response failed quality validation: streaming upstream error";
-          if (
-            /invalid_request|invalid_prompt|context_length|content_policy|content_filter/.test(code)
-          ) {
+          if (isRateLimited) {
+            upstreamErrorStatus = 429;
+          } else if (isContextOverflow) {
+            upstreamErrorStatus = 400;
+            terminalResponse = buildTypedErrorResponse(
+              400,
+              rawMessage || "Input exceeds the model context window",
+              { type: "invalid_request_error", code: "context_length_exceeded" }
+            );
+          } else if (terminalClientCode) {
             upstreamErrorStatus = 400;
             terminalResponse = errorResponse(400, rawMessage || "Upstream rejected the request");
           } else {

@@ -500,6 +500,9 @@ export async function executeChatWithBreaker({
             success: false,
             response: providerCircuitOpenResponse(provider, Math.ceil(retryAfterMs / 1000)),
             status: HTTP_STATUS.SERVICE_UNAVAILABLE,
+            errorCode: "provider_circuit_open",
+            errorType: "server_error",
+            error: `Provider ${provider} circuit breaker is open`,
           },
           tlsFingerprintUsed: false,
         };
@@ -545,6 +548,9 @@ export async function executeChatWithBreaker({
           success: false,
           response: providerCircuitOpenResponse(provider, Math.ceil(cbErr.retryAfterMs / 1000)),
           status: HTTP_STATUS.SERVICE_UNAVAILABLE,
+          errorCode: "provider_circuit_open",
+          errorType: "server_error",
+          error: `Provider ${provider} circuit breaker is open`,
         },
         tlsFingerprintUsed: false,
       };

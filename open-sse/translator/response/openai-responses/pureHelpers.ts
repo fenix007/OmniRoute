@@ -1,3 +1,12 @@
+import {
+  extractStructuredHttpStatus,
+  isNonOverflowExplicitStatus,
+  isStreamContextOverflowMessage,
+  isStreamRateLimitMessage,
+  resolveExplicitOverloadStreamErrorCode,
+  resolveTerminalClientStreamErrorCode,
+} from "../../../utils/contextOverflowPatterns.ts";
+
 // Pure, stateless helpers for the OpenAI Responses <-> Chat response translator.
 // Extracted verbatim from response/openai-responses.ts (no host imports, no stream state).
 
@@ -113,8 +122,11 @@ export function normalizeOutputIndex(outputIndex) {
 
 export function normalizeUpstreamFailure(data, fallbackType = "server_error") {
   const error = upstreamErrorObject(data);
+  const response = data?.response && typeof data.response === "object" ? data.response : null;
 
   const code = typeof error?.code === "string" ? error.code : "";
+  const errorType = typeof error?.type === "string" ? error.type : "";
+  const explicitStatus = extractStructuredHttpStatus(error, response, data);
   const message =
     typeof error?.message === "string"
       ? error.message
@@ -122,12 +134,18 @@ export function normalizeUpstreamFailure(data, fallbackType = "server_error") {
         ? data.message
         : "Upstream failure";
 
-  const { status, type, fallbackCode } = classifyUpstreamFailure(code, message, fallbackType);
+  const { status, type, fallbackCode, canonicalCode } = classifyUpstreamFailure(
+    code,
+    errorType,
+    explicitStatus,
+    message,
+    fallbackType
+  );
 
   return {
     status,
     type,
-    code: code || fallbackCode,
+    code: canonicalCode || code || fallbackCode,
     message,
   };
 }
@@ -141,43 +159,62 @@ export function extractResponsesReasoningSummaryText(item) {
     .join("");
 }
 
-function classifyUpstreamFailure(code, message, fallbackType) {
-  // Preserve upstream error semantics:
-  // - invalid_prompt / usage-policy rejection → 400 (request content is not accepted)
-  // - context_length_exceeded → 400 (client can retry with smaller context)
-  // - rate_limit_exceeded → 429 (client should back off)
-  // - Everything else → 502 (upstream failure)
+function classifyUpstreamFailure(code, errorType, explicitStatus, message, fallbackType) {
+  // Preserve upstream error semantics with strict precedence:
+  // 1. Explicit 429 or rate_limit / TPM / RPM / quota markers → 429
+  // 2. Explicit 401 / 403 auth/permission statuses → preserve (never override with overflow)
+  // 3. invalid_prompt / usage-policy rejection → 400
+  // 4. context_length_exceeded / context window overflow → 400 context_length_exceeded
+  // 5. Explicit HTTP error status or 502 fallback
   const normalizedCode = code.toLowerCase();
-  const normalizedMessage = message.toLowerCase();
-  const isInvalidPrompt =
-    normalizedCode === "invalid_prompt" ||
-    normalizedCode === "content_policy_violation" ||
-    (normalizedMessage.includes("prompt was flagged") &&
-      normalizedMessage.includes("usage policy"));
-  const isContextOverflow = normalizedCode === "context_length_exceeded";
-  const isRateLimit = normalizedCode === "rate_limit_exceeded" || normalizedCode === "rate_limited";
+  const isRateLimit = explicitStatus === 429 || isStreamRateLimitMessage(code, errorType, message);
+  const isAuthFailure = explicitStatus === 401 || explicitStatus === 403;
+  const isContextOverflow =
+    !isRateLimit &&
+    !isNonOverflowExplicitStatus(explicitStatus) &&
+    isStreamContextOverflowMessage(message, code, errorType);
+  const terminalClientCode =
+    !isRateLimit && !isAuthFailure && !isContextOverflow
+      ? resolveTerminalClientStreamErrorCode(code, errorType, message)
+      : null;
+  const isGenericCode =
+    !normalizedCode ||
+    normalizedCode === "server_error" ||
+    normalizedCode === "upstream_error" ||
+    normalizedCode === "bad_gateway";
   let status: number;
   let type: string;
   let fallbackCode: string;
+  let canonicalCode: string | null = null;
   if (isRateLimit) {
     status = 429;
     type = "rate_limit_error";
     fallbackCode = "rate_limit_exceeded";
-  } else if (isInvalidPrompt) {
-    status = 400;
-    type = "invalid_request_error";
-    fallbackCode = "invalid_prompt";
+    if (isGenericCode) canonicalCode = "rate_limit_exceeded";
+  } else if (isAuthFailure) {
+    status = explicitStatus;
+    type = explicitStatus === 401 ? "authentication_error" : "permission_error";
+    fallbackCode = explicitStatus === 401 ? "invalid_authentication" : "permission_denied";
   } else if (isContextOverflow) {
     status = 400;
     type = "invalid_request_error";
     fallbackCode = "context_length_exceeded";
+    canonicalCode = "context_length_exceeded";
+  } else if (terminalClientCode) {
+    status = 400;
+    type = "invalid_request_error";
+    fallbackCode = terminalClientCode;
+    canonicalCode = terminalClientCode;
   } else {
-    status = 502;
-    type = fallbackType;
-    fallbackCode = "bad_gateway";
+    status = explicitStatus ?? 502;
+    type = errorType || fallbackType;
+    const overloadCode =
+      status >= 500 ? resolveExplicitOverloadStreamErrorCode(code, errorType) : null;
+    fallbackCode = overloadCode || "bad_gateway";
+    if (overloadCode) canonicalCode = overloadCode;
   }
 
-  return { status, type, fallbackCode };
+  return { status, type, fallbackCode, canonicalCode };
 }
 
 function upstreamErrorObject(data) {

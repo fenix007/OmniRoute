@@ -30,6 +30,27 @@ export function isAllAccountsRateLimitedResponse(
   return ALL_ACCOUNTS_RATE_LIMITED_PATTERNS.some((p) => p.test(errorText));
 }
 
+export const POOL_EXHAUSTED_HEADER = "X-OmniRoute-Pool-Exhausted";
+export const ACCOUNT_OVERLOAD_HEADER = "X-OmniRoute-Account-Overload";
+export const TOKEN_LIMIT_ERROR_CODE = "TOKEN_LIMIT_EXCEEDED";
+export const LOCAL_QUEUE_CAPACITY_ERROR_CODES = new Set([
+  "RATE_LIMIT_QUEUE_TIMEOUT",
+  "RATE_LIMIT_QUEUE_FULL",
+  "RATE_LIMIT_QUEUE_WEDGED",
+]);
+export const LOCAL_PRE_UPSTREAM_ERROR_TYPES = new Set([
+  "local_queue_capacity",
+  "account_semaphore_capacity",
+]);
+
+export function isLocalPoolExhaustedResult(result: { headers?: Headers | null }): boolean {
+  return result.headers?.get?.("x-omniroute-pool-exhausted") === "1";
+}
+
+export function isAccountOverloadResult(result: { headers?: Headers | null }): boolean {
+  return result.headers?.get?.("x-omniroute-account-overload") === "1";
+}
+
 // #1731v2 guard: a provider circuit-breaker-open response (503 + `X-OmniRoute-Provider-Breaker`
 // header / `provider_circuit_open` error code, see providerCircuitOpenResponse) is an OmniRoute
 // resilience signal, NOT a per-connection upstream failure. It must keep being treated as an
@@ -152,12 +173,18 @@ export function shouldRecordProviderBreakerFailure(args: {
   status: number;
   sameProviderNext: boolean;
   skipProviderBreaker?: boolean;
+  isLocalPoolExhausted?: boolean;
+  isProviderCircuitOpen?: boolean;
+  isAccountOverloadOnly?: boolean;
 }): boolean {
   return (
     !args.isStreamReadinessFailure &&
     PROVIDER_BREAKER_FAILURE_STATUSES.has(args.status) &&
     !args.sameProviderNext &&
-    !args.skipProviderBreaker
+    !args.skipProviderBreaker &&
+    !args.isLocalPoolExhausted &&
+    !args.isProviderCircuitOpen &&
+    !args.isAccountOverloadOnly
   );
 }
 
@@ -177,6 +204,7 @@ export function shouldSkipConnDisable(
     result.status === 499 ||
     result.errorCode === "client_disconnected" ||
     result.errorType === "client_disconnected" ||
+    result.errorCode === TOKEN_LIMIT_ERROR_CODE ||
     (is401 && hasExtraKeys) ||
     isSelfInflictedUpstreamTimeout(result.status, result.errorType, provider)
   );
@@ -233,7 +261,7 @@ export function isTokenLimitBreachErrorBody(errorBody: unknown): boolean {
   if (!errorBody || typeof errorBody !== "object") return false;
   const error = (errorBody as Record<string, unknown>).error;
   if (!error || typeof error !== "object") return false;
-  return (error as Record<string, unknown>).code === "TOKEN_LIMIT_EXCEEDED";
+  return (error as Record<string, unknown>).code === TOKEN_LIMIT_ERROR_CODE;
 }
 
 /** Local limiter capacity is not an upstream/provider failure and must not cascade. */
@@ -243,12 +271,7 @@ export function isLocalQueueCapacityErrorBody(errorBody: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const code = String((error as Record<string, unknown>).code || "").toUpperCase();
   const type = String((error as Record<string, unknown>).type || "").toLowerCase();
-  return (
-    code === "RATE_LIMIT_QUEUE_TIMEOUT" ||
-    code === "RATE_LIMIT_QUEUE_FULL" ||
-    code === "RATE_LIMIT_QUEUE_WEDGED" ||
-    type === "local_queue_capacity"
-  );
+  return LOCAL_QUEUE_CAPACITY_ERROR_CODES.has(code) || LOCAL_PRE_UPSTREAM_ERROR_TYPES.has(type);
 }
 
 export function toRecordedTarget(target: ResolvedComboTarget) {

@@ -1,7 +1,15 @@
-import { setCachedCodexResetCredits, type CodexResetCreditList } from "./codexResetCreditCache";
+import { createHash } from "node:crypto";
+import {
+  clearCodexResetCreditFailureBackoff,
+  getCodexResetCreditFailureBackoff,
+  setCachedCodexResetCredits,
+  setCodexResetCreditFailureBackoff,
+  type CodexResetCreditList,
+} from "./codexResetCreditCache";
 export {
   getCachedCodexResetCredits,
   setCachedCodexResetCredits as __setCachedCodexResetCreditsForTests,
+  resetCodexResetCreditFailureBackoffs as __resetCodexResetCreditFailureBackoffsForTests,
   type CodexResetCreditList,
 } from "./codexResetCreditCache";
 import { getProviderConnectionById } from "@/lib/db/providers";
@@ -11,12 +19,47 @@ import {
   refreshAndUpdateCredentials,
 } from "@/lib/usage/providerLimits";
 import { invalidateCodexQuotaCache } from "@omniroute/open-sse/services/codexQuotaFetcher.ts";
+import { throttleQuotaFetch } from "@omniroute/open-sse/services/quotaFetchThrottle.ts";
 import { runWithProxyContext } from "@omniroute/open-sse/utils/proxyFetch.ts";
+import { parseRetryAfterHeader } from "@omniroute/open-sse/utils/retryAfter.ts";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error.ts";
 
 const CODEX_RESET_CREDIT_CONSUME_URL =
   "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 const CODEX_RESET_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+const DEFAULT_RESET_CREDITS_FAILURE_BACKOFF_MS = 5 * 60_000;
+const MAX_RESET_CREDITS_FAILURE_BACKOFF_MS = 60 * 60_000;
+const MAX_RETRY_AFTER_BACKOFF_MS = 15 * 60_000;
+
+const inFlightListRequests = new Map<string, Promise<CodexResetCreditList>>();
+const connectionListGenerations = new Map<string, number>();
+
+class CodexResetCreditUpstreamFetchError extends Error {
+  upstreamStatus: number | null;
+  tokenFingerprint: string;
+
+  constructor(upstreamStatus: number | null, tokenFingerprint: string) {
+    super("Codex reset-credit API request failed.");
+    this.name = "CodexResetCreditUpstreamFetchError";
+    this.upstreamStatus = upstreamStatus;
+    this.tokenFingerprint = tokenFingerprint;
+  }
+}
+
+function getListGeneration(connectionId: string): number {
+  return connectionListGenerations.get(connectionId) ?? 0;
+}
+
+function invalidateInFlightListAndBumpGeneration(connectionId: string): void {
+  const next = getListGeneration(connectionId) + 1;
+  connectionListGenerations.set(connectionId, next);
+  inFlightListRequests.delete(connectionId);
+}
+
+export function __resetCodexResetCreditListStateForTests(): void {
+  inFlightListRequests.clear();
+  connectionListGenerations.clear();
+}
 
 type JsonRecord = Record<string, unknown>;
 
@@ -33,16 +76,55 @@ type CodexConnectionLike = JsonRecord & {
 
 export type CodexResetCreditOutcome = "reset" | "alreadyRedeemed";
 
+export interface CodexResetCreditErrorMeta {
+  upstreamStatus?: number | null;
+  fromBackoff?: boolean;
+}
+
 export class CodexResetCreditError extends Error {
   status: number;
   code: string;
+  upstreamStatus: number | null;
+  fromBackoff: boolean;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, meta: CodexResetCreditErrorMeta = {}) {
     super(message);
     this.name = "CodexResetCreditError";
     this.status = status;
     this.code = code;
+    this.upstreamStatus = meta.upstreamStatus ?? null;
+    this.fromBackoff = meta.fromBackoff === true;
   }
+}
+
+function resolveFailureBackoffMs(): number {
+  const raw = process.env.OMNIROUTE_CODEX_RESET_CREDITS_FAILURE_BACKOFF_MS;
+  if (raw === undefined || raw.trim() === "") {
+    return DEFAULT_RESET_CREDITS_FAILURE_BACKOFF_MS;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_RESET_CREDITS_FAILURE_BACKOFF_MS;
+  }
+  return Math.min(Math.trunc(parsed), MAX_RESET_CREDITS_FAILURE_BACKOFF_MS);
+}
+
+function resolveUpstreamFailureBackoffMs(response?: Response | null): number {
+  const defaultMs = resolveFailureBackoffMs();
+  if (defaultMs <= 0) return 0;
+  if (response?.status === 429) {
+    const retryAfterMs = parseRetryAfterHeader(response.headers?.get("retry-after"));
+    if (retryAfterMs !== null && retryAfterMs > 0) {
+      const capMs = Math.max(defaultMs, MAX_RETRY_AFTER_BACKOFF_MS);
+      return Math.min(Math.max(defaultMs, retryAfterMs), capMs);
+    }
+  }
+  return defaultMs;
+}
+
+function fingerprintToken(accessToken: string | undefined): string {
+  if (!accessToken) return "";
+  return createHash("sha256").update(accessToken).digest("hex").slice(0, 16);
 }
 
 function toRecord(value: unknown): JsonRecord {
@@ -301,27 +383,44 @@ async function postConsumeResetCredit(
   );
 }
 
-async function fetchResetCredits(connection: CodexConnectionLike): Promise<Response> {
+async function fetchResetCreditsAttempt(
+  connection: CodexConnectionLike,
+  wrapNetworkErrors: boolean
+): Promise<Response> {
   const headers = buildCodexResetCreditHeaders(connection);
   const proxyInfo = await resolveProxyForConnection(connection.id);
-  return runWithProxyContext(proxyInfo?.proxy ?? null, () =>
-    fetch(CODEX_RESET_CREDITS_URL, {
-      method: "GET",
-      headers,
-      signal: AbortSignal.timeout(15_000),
-    })
-  );
+  await throttleQuotaFetch();
+  const tokenFingerprint = fingerprintToken(connection.accessToken);
+  try {
+    return await runWithProxyContext(proxyInfo?.proxy ?? null, () =>
+      fetch(CODEX_RESET_CREDITS_URL, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      })
+    );
+  } catch (error) {
+    if (wrapNetworkErrors && !(error instanceof CodexResetCreditError)) {
+      throw new CodexResetCreditUpstreamFetchError(null, tokenFingerprint);
+    }
+    throw error;
+  }
+}
+
+async function fetchResetCredits(connection: CodexConnectionLike): Promise<Response> {
+  return fetchResetCreditsAttempt(connection, false);
 }
 
 async function fetchResetCreditsWithAuthRetry(
-  connection: CodexConnectionLike
+  connection: CodexConnectionLike,
+  wrapNetworkErrors = false
 ): Promise<{ connection: CodexConnectionLike; response: Response }> {
   let refreshedConnection = await refreshCodexConnectionIfNeeded(connection);
-  let response = await fetchResetCredits(refreshedConnection);
+  let response = await fetchResetCreditsAttempt(refreshedConnection, wrapNetworkErrors);
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     refreshedConnection = await refreshCodexConnectionIfNeeded(refreshedConnection, true);
-    response = await fetchResetCredits(refreshedConnection);
+    response = await fetchResetCreditsAttempt(refreshedConnection, wrapNetworkErrors);
   }
 
   return { connection: refreshedConnection, response };
@@ -342,14 +441,15 @@ async function consumeWithAuthRetry(
     throw new CodexResetCreditError(
       creditsResponse.status,
       "codex_reset_credit_upstream_error",
-      `Codex reset-credit API returned HTTP ${creditsResponse.status}.`
+      `Codex reset-credit API returned HTTP ${creditsResponse.status}.`,
+      { upstreamStatus: creditsResponse.status }
     );
   }
 
   const credit = selectAvailableResetCredit(creditsPayload, expectedCreditExpiresAt);
   let response = await postConsumeResetCredit(refreshedConnection, idempotencyKey, credit.id);
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     refreshedConnection = await refreshCodexConnectionIfNeeded(refreshedConnection, true);
     const refreshedCreditsResponse = await fetchResetCredits(refreshedConnection);
     const refreshedCreditsPayload = await readResponsePayload(refreshedCreditsResponse);
@@ -358,7 +458,8 @@ async function consumeWithAuthRetry(
       throw new CodexResetCreditError(
         refreshedCreditsResponse.status,
         "codex_reset_credit_upstream_error",
-        `Codex reset-credit API returned HTTP ${refreshedCreditsResponse.status}.`
+        `Codex reset-credit API returned HTTP ${refreshedCreditsResponse.status}.`,
+        { upstreamStatus: refreshedCreditsResponse.status }
       );
     }
     const refreshedCredit = selectAvailableResetCredit(
@@ -375,39 +476,121 @@ async function consumeWithAuthRetry(
   return { connection: refreshedConnection, response };
 }
 
-export async function listCodexResetCredits(connectionId: string): Promise<CodexResetCreditList> {
+export function listCodexResetCredits(connectionId: string): Promise<CodexResetCreditList> {
   if (!connectionId || typeof connectionId !== "string" || !connectionId.trim()) {
-    throw new CodexResetCreditError(400, "connection_id_required", "connectionId is required.");
-  }
-
-  try {
-    const connection = await loadCodexConnection(connectionId.trim());
-    const { response } = await fetchResetCreditsWithAuthRetry(connection);
-    const payload = await readResponsePayload(response);
-
-    if (!response.ok) {
-      throw new CodexResetCreditError(
-        502,
-        "codex_reset_credit_upstream_error",
-        "Codex reset-credit API request failed."
-      );
-    }
-
-    const credits = parseAvailableResetCredits(payload);
-    const value = {
-      availableCount: credits.length,
-      credits: credits.map(({ expiresAt }) => ({ expiresAt })),
-    };
-    setCachedCodexResetCredits(connectionId.trim(), value);
-    return value;
-  } catch (error) {
-    if (error instanceof CodexResetCreditError) throw error;
-    throw new CodexResetCreditError(
-      500,
-      "codex_reset_credit_list_failed",
-      "Failed to load Codex reset credits."
+    return Promise.reject(
+      new CodexResetCreditError(400, "connection_id_required", "connectionId is required.")
     );
   }
+
+  const trimmedId = connectionId.trim();
+  const existing = inFlightListRequests.get(trimmedId);
+  if (existing) return existing;
+
+  const generation = getListGeneration(trimmedId);
+  const isCurrentGeneration = () => getListGeneration(trimmedId) === generation;
+
+  const task = (async (): Promise<CodexResetCreditList> => {
+    try {
+      const connection = await loadCodexConnection(trimmedId);
+      const initialFingerprint = fingerprintToken(connection.accessToken);
+      const backoffMs = resolveFailureBackoffMs();
+
+      if (backoffMs > 0) {
+        const activeBackoff = getCodexResetCreditFailureBackoff(trimmedId);
+        if (activeBackoff) {
+          if (activeBackoff.tokenFingerprint === initialFingerprint) {
+            throw new CodexResetCreditError(
+              502,
+              "codex_reset_credit_upstream_error",
+              "Codex reset-credit API request failed.",
+              { upstreamStatus: activeBackoff.upstreamStatus, fromBackoff: true }
+            );
+          }
+          if (isCurrentGeneration()) {
+            clearCodexResetCreditFailureBackoff(trimmedId);
+          }
+        }
+      }
+
+      let fetchedConnection: CodexConnectionLike;
+      let response: Response;
+      let payload: unknown;
+      try {
+        const fetched = await fetchResetCreditsWithAuthRetry(connection, true);
+        fetchedConnection = fetched.connection;
+        response = fetched.response;
+        const attemptFingerprint = fingerprintToken(fetchedConnection.accessToken);
+        try {
+          payload = await readResponsePayload(response);
+        } catch {
+          throw new CodexResetCreditUpstreamFetchError(
+            response.ok ? null : response.status,
+            attemptFingerprint
+          );
+        }
+      } catch (upstreamError) {
+        if (upstreamError instanceof CodexResetCreditUpstreamFetchError) {
+          if (backoffMs > 0 && isCurrentGeneration()) {
+            setCodexResetCreditFailureBackoff(trimmedId, {
+              upstreamStatus: upstreamError.upstreamStatus,
+              tokenFingerprint: upstreamError.tokenFingerprint,
+              backoffMs,
+            });
+          }
+          throw new CodexResetCreditError(
+            502,
+            "codex_reset_credit_upstream_error",
+            "Codex reset-credit API request failed.",
+            { upstreamStatus: upstreamError.upstreamStatus, fromBackoff: false }
+          );
+        }
+        throw upstreamError;
+      }
+
+      if (!response.ok) {
+        const failureBackoffMs = resolveUpstreamFailureBackoffMs(response);
+        if (failureBackoffMs > 0 && isCurrentGeneration()) {
+          setCodexResetCreditFailureBackoff(trimmedId, {
+            upstreamStatus: response.status,
+            tokenFingerprint: fingerprintToken(fetchedConnection.accessToken),
+            backoffMs: failureBackoffMs,
+          });
+        }
+        throw new CodexResetCreditError(
+          502,
+          "codex_reset_credit_upstream_error",
+          "Codex reset-credit API request failed.",
+          { upstreamStatus: response.status, fromBackoff: false }
+        );
+      }
+
+      const credits = parseAvailableResetCredits(payload);
+      const value = {
+        availableCount: credits.length,
+        credits: credits.map(({ expiresAt }) => ({ expiresAt })),
+      };
+      if (isCurrentGeneration()) {
+        clearCodexResetCreditFailureBackoff(trimmedId);
+        setCachedCodexResetCredits(trimmedId, value);
+      }
+      return value;
+    } catch (error) {
+      if (error instanceof CodexResetCreditError) throw error;
+      throw new CodexResetCreditError(
+        500,
+        "codex_reset_credit_list_failed",
+        "Failed to load Codex reset credits."
+      );
+    }
+  })().finally(() => {
+    if (inFlightListRequests.get(trimmedId) === task) {
+      inFlightListRequests.delete(trimmedId);
+    }
+  });
+
+  inFlightListRequests.set(trimmedId, task);
+  return task;
 }
 
 export async function consumeCodexResetCredit(
@@ -418,15 +601,16 @@ export async function consumeCodexResetCredit(
   outcome: CodexResetCreditOutcome;
   usage: JsonRecord;
 }> {
-  if (!connectionId || typeof connectionId !== "string") {
+  if (!connectionId || typeof connectionId !== "string" || !connectionId.trim()) {
     throw new CodexResetCreditError(400, "connection_id_required", "connectionId is required.");
   }
   if (!idempotencyKey || typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
     throw new CodexResetCreditError(400, "idempotency_key_required", "idempotencyKey is required.");
   }
 
+  const trimmedId = connectionId.trim();
   try {
-    const connection = await loadCodexConnection(connectionId);
+    const connection = await loadCodexConnection(trimmedId);
     const { response } = await consumeWithAuthRetry(
       connection,
       idempotencyKey.trim(),
@@ -439,14 +623,18 @@ export async function consumeCodexResetCredit(
       throw new CodexResetCreditError(
         response.status,
         "codex_reset_credit_upstream_error",
-        `Codex reset-credit API returned HTTP ${response.status}.`
+        `Codex reset-credit API returned HTTP ${response.status}.`,
+        { upstreamStatus: response.status }
       );
     }
 
     const outcome = parseConsumeOutcome(payload);
-    invalidateCodexQuotaCache(connectionId);
+    invalidateInFlightListAndBumpGeneration(trimmedId);
+    setCachedCodexResetCredits(trimmedId, null);
+    clearCodexResetCreditFailureBackoff(trimmedId);
+    invalidateCodexQuotaCache(trimmedId);
 
-    const refreshed = await fetchAndPersistProviderLimits(connectionId, "manual", {
+    const refreshed = await fetchAndPersistProviderLimits(trimmedId, "manual", {
       allowRotatingRefresh: true,
     });
 

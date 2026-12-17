@@ -21,6 +21,7 @@ import {
   isProviderExhaustedReason,
 } from "../accountFallback.ts";
 import { RateLimitReason } from "../../config/constants.ts";
+import { isKiroProvider } from "../kiroRateLimitCooldown.ts";
 import { isProviderCircuitOpenResult } from "./comboPredicates.ts";
 import { isModelEmptyResponseFailure } from "./emptyResponseRetryBudget.ts";
 import type { ComboLogger, ResolvedComboTarget } from "./types.ts";
@@ -104,7 +105,13 @@ export function applyComboTargetExhaustion(
       `Provider ${provider} quota exhausted — marking for skip on remaining targets (#1731)`
     );
   } else {
-    if (result.status === 429 && !isTokenLimitBreach && provider && provider !== "unknown") {
+    if (
+      result.status === 429 &&
+      !isTokenLimitBreach &&
+      provider &&
+      provider !== "unknown" &&
+      !isKiroProvider(provider)
+    ) {
       transientRateLimitedProviders.add(provider);
     }
     markConnectionLevelExhaustion(target, { result, errorText, sets, log, tag, rawModel });

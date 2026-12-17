@@ -2,6 +2,8 @@ import {
   AUTH_CREDENTIAL_ERROR_PATTERNS,
   MODEL_ACCESS_DENIED_PATTERNS,
 } from "./accountModelErrors.ts";
+import { CONTEXT_OVERFLOW_PATTERNS } from "../utils/contextOverflowPatterns.ts";
+export { CONTEXT_OVERFLOW_PATTERNS };
 export {
   AUTH_CREDENTIAL_ERROR_PATTERNS,
   isProviderModelUnsupported400,
@@ -220,24 +222,8 @@ export const OAUTH_INVALID_TOKEN_SIGNALS = [
   "invalid credentials",
 ];
 
-// Context overflow patterns — the prompt exceeds the model's maximum context length.
-// Different providers phrase this differently. Used to decide whether a 400 error
-// should trigger combo fallback (a different model may have a larger context window).
-// Exported so combo.ts's isContextOverflow400() guard (open-sse/services/combo.ts)
-// can reuse this single source of truth instead of maintaining its own,
-// independently-drifting pattern list (see issue #6637).
-export const CONTEXT_OVERFLOW_PATTERNS = [
-  /\binput is too long\b/i,
-  /\binput too long\b/i,
-  /\bcontext.*(too long|exceeded|overflow|limit)/i,
-  /\btoo many tokens\b/i,
-  /\bprompt is too long\b/i,
-  /\bcontext window/i,
-  /\bmaximum context/i,
-  /\bmax.*token/i,
-  /\btoken limit/i,
-  /\brequest too large\b/i,
-];
+// CONTEXT_OVERFLOW_PATTERNS is defined in ../utils/contextOverflowPatterns.ts
+// and re-exported at the top of this module for backward compatibility (#6637).
 
 // Structured error codes that reliably indicate model access denied
 // (more reliable than regex on human-readable messages).

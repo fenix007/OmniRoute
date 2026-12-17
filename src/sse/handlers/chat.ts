@@ -148,10 +148,11 @@ import {
 } from "../services/sameAccountTransportRetry";
 import { constrainConnectionsToQuota, resolveQuotaKeyScope } from "../../lib/quota/quotaKey";
 import { checkConnectionCapacity } from "../utils/backpressure";
-import {
-  PROVIDER_BREAKER_FAILURE_STATUSES,
-  shouldTripProviderBreakerForResult,
-} from "./chatPredicates";
+import { withAccountOverloadHeader, withPoolExhaustedHeader } from "./chatResponseHeaders";
+import { isCodexAccountOverloadFailure } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
+import { isProviderCircuitOpenResult, TOKEN_LIMIT_ERROR_CODE } from "@omniroute/open-sse/services/combo/comboPredicates.ts";
+import { isKiroProvider } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
+import { isLocalPreUpstreamFailure, shouldTripProviderBreakerForResult, shouldTripProviderBreakerOnAllRateLimited } from "./chatPredicates";
 
 registerCodexQuotaFetcher();
 
@@ -1195,21 +1196,17 @@ async function handleSingleModelChat(
     );
   }
 
-  let requestRetryAttempt = 0;
-  let requestRetryLastError = null;
-  let requestRetryLastStatus = null;
-  let requestRetryLastCooldownMs = 0;
-  // Bug #3758: per-request counter bounding the early-close (STREAM_EARLY_EOF)
-  // re-attempt to exactly one for the whole request. Declared outside both retry
-  // loops so it can never reset and loop.
-  let streamEarlyEofRetries = 0;
+  let requestRetryAttempt = 0, requestRetryLastCooldownMs = 0, streamEarlyEofRetries = 0;
+  let requestRetryLastError = null, requestRetryLastStatus = null;
+  let requestRetryLastErrorCode: string | null = null, requestRetryLastErrorType: string | null = null;
   const sameAccountTransportRetries = new Map<string, number>();
-  let previousConnectionId: string | null = null;
+  let previousConnectionId: string | null = null, lastAttemptedConnectionId: string | null = null;
+  let upstreamAttempted = false;
 
   requestAttemptLoop: while (true) {
     const excludedConnectionIds = new Set<string>(runtimeOptions.excludeConnectionIds);
-    let lastError = requestRetryLastError;
-    let lastStatus = requestRetryLastStatus;
+    let lastError = requestRetryLastError, lastStatus = requestRetryLastStatus;
+    let lastErrorCode = requestRetryLastErrorCode, lastErrorType = requestRetryLastErrorType;
     let lastCooldownMs = requestRetryLastCooldownMs;
     let preselectedCredentials = runtimeOptions.preselectedCredentials;
 
@@ -1281,40 +1278,13 @@ async function handleSingleModelChat(
           }
         }
 
-        const breakerFailureStatus = Number(lastStatus ?? credentials?.lastErrorCode);
-        // lastError is a string here — check for the proxy_unreachable tag embedded by
-        // tagProxyUnreachable (proxyFetch.ts) and OmniRoute's own queue timeouts. Both mean
-        // we never reached the provider, so they must not trip the provider breaker.
-        const isNetworkError =
-          typeof lastError === "string" &&
-          (lastError.includes("proxy_unreachable") || lastError.includes("PROXY_UNREACHABLE"));
-        const isQueueTimeout =
-          typeof lastError === "string" &&
-          (lastError.includes("RATE_LIMIT_QUEUE_TIMEOUT") ||
-            lastError.includes("RATE_LIMIT_QUEUE_WEDGED"));
-        if (
-          !forceLiveComboTest &&
-          credentials?.allRateLimited &&
-          PROVIDER_BREAKER_FAILURE_STATUSES.has(breakerFailureStatus) &&
-          !isNetworkError &&
-          !isQueueTimeout
-        ) {
+        if (shouldTripProviderBreakerOnAllRateLimited({ forceLiveComboTest, isCombo, allRateLimited: Boolean(credentials?.allRateLimited), upstreamAttempted, lastStatus, lastError, lastErrorCode, lastErrorType, provider })) {
           breaker._onFailure();
         }
-
-        const noCredsRes = handleNoCredentials(
-          credentials,
-          excludedConnectionIds.size > 0 ? Array.from(excludedConnectionIds)[0] : null,
-          provider,
-          model,
-          lastError,
-          lastStatus
-        );
-        const lastFailedConnectionId =
-          excludedConnectionIds.size > 0
-            ? Array.from(excludedConnectionIds)[excludedConnectionIds.size - 1]
-            : null;
-        return withSelectedConnectionHeader(noCredsRes, lastFailedConnectionId);
+        let noCredsRes = handleNoCredentials(credentials, excludedConnectionIds.size > 0 ? Array.from(excludedConnectionIds)[0] : null, provider, model, lastError, lastStatus);
+        if (credentials?.allRateLimited && !upstreamAttempted) noCredsRes = withPoolExhaustedHeader(noCredsRes);
+        if (isCodexAccountOverloadFailure(provider, Number(lastStatus), lastError, lastErrorCode, lastErrorType)) noCredsRes = withAccountOverloadHeader(noCredsRes);
+        return withSelectedConnectionHeader(noCredsRes, lastAttemptedConnectionId);
       }
 
       runtimeOptions.onConnectionSelected?.(credentials.connectionId);
@@ -1423,8 +1393,9 @@ async function handleSingleModelChat(
         runtimeOptions
       );
       if (telemetry) telemetry.endPhase();
-
-      if (isHeapPressureResponse(result.response)) return result.response;
+      if (isHeapPressureResponse(result.response) || isProviderCircuitOpenResult(result.response, String(result.error || "")) || result.errorCode === TOKEN_LIMIT_ERROR_CODE) return result.response;
+      lastAttemptedConnectionId = credentials.connectionId;
+      if (!isLocalPreUpstreamFailure(result)) upstreamAttempted = true;
 
       const proxyLatency = Date.now() - proxyStartTime;
       const providerAlias = PROVIDER_ID_TO_ALIAS[provider] || provider;
@@ -1802,12 +1773,18 @@ async function handleSingleModelChat(
             model,
             providerProfile,
             {
-              persistUnavailableState: !(
-                isCombo &&
-                result.status === 429 &&
-                (failureKind === "rate_limit" || failureKind === "transient")
-              ),
+              persistUnavailableState:
+                isKiroProvider(provider) ||
+                !(
+                  isCombo &&
+                  result.status === 429 &&
+                  (failureKind === "rate_limit" || failureKind === "transient")
+                ),
               isCombo,
+              retryAfterMs: result.retryAfterMs ?? null,
+              failureKind: failureKind ?? null,
+              errorCode: result.errorCode ?? null,
+              errorType: result.errorType ?? null,
             }
           );
 
@@ -1834,18 +1811,21 @@ async function handleSingleModelChat(
         }
         excludedConnectionIds.add(credentials.connectionId);
         previousConnectionId = credentials.connectionId;
-        lastError = result.error;
-        lastStatus = result.status;
-        requestRetryLastError = result.error;
-        requestRetryLastStatus = result.status;
+        lastError = result.error; lastStatus = result.status;
+        lastErrorCode = result.errorCode ?? null; lastErrorType = result.errorType ?? null;
+        requestRetryLastError = result.error; requestRetryLastStatus = result.status;
+        requestRetryLastErrorCode = lastErrorCode; requestRetryLastErrorType = lastErrorType;
         continue;
       }
 
-      if (shouldTripProviderBreakerForResult(result, isCombo, forceLiveComboTest)) {
+      if (shouldTripProviderBreakerForResult(result, isCombo, forceLiveComboTest, provider)) {
         breaker._onFailure();
       }
 
-      return withSelectedConnectionHeader(result.response, credentials?.connectionId);
+      const finalRes = isCodexAccountOverloadFailure(provider, Number(result.status), result.error, result.errorCode, result.errorType)
+        ? withAccountOverloadHeader(result.response)
+        : result.response;
+      return withSelectedConnectionHeader(finalRes, credentials?.connectionId);
     }
   }
 }

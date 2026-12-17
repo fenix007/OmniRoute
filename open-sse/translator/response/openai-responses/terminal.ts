@@ -3,7 +3,7 @@ import { buildErrorBody } from "../../../utils/error.ts";
 interface TerminalState {
   completedSent?: boolean;
   completedOutputItems?: Array<{ output_index: number; seq: number; item: unknown }>;
-  upstreamError?: { status?: number; message?: unknown };
+  upstreamError?: { status?: number; code?: string; type?: string; message?: unknown };
   responseId?: string;
   created?: number;
   model?: string;
@@ -22,6 +22,20 @@ export function sendCompleted(
     .sort((left, right) => left.output_index - right.output_index || left.seq - right.seq)
     .map(({ item }) => item);
   const failure = state.upstreamError;
+  const isContextLengthExceeded =
+    typeof failure?.code === "string" &&
+    failure.code.trim().toLowerCase() === "context_length_exceeded";
+  const failureCode = isContextLengthExceeded
+    ? "context_length_exceeded"
+    : String(failure?.status ?? "");
+  const failureType =
+    isContextLengthExceeded && typeof failure?.type === "string" && failure.type.trim()
+      ? failure.type.trim()
+      : undefined;
+  const failureStatusCode =
+    typeof failure?.status === "number" && Number.isFinite(failure.status)
+      ? Math.trunc(failure.status)
+      : undefined;
   const response: Record<string, unknown> = {
     id: state.responseId,
     object: "response",
@@ -30,7 +44,9 @@ export function sendCompleted(
     background: false,
     error: failure
       ? {
-          code: String(failure.status ?? ""),
+          code: failureCode,
+          ...(failureType ? { type: failureType } : {}),
+          ...(failureStatusCode !== undefined ? { status_code: failureStatusCode } : {}),
           message: buildErrorBody(failure.status || 502, String(failure.message ?? "")).error
             .message,
         }

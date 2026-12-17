@@ -131,6 +131,8 @@ import {
   MAX_FALLBACK_WAIT_MS,
   MAX_GLOBAL_ATTEMPTS,
   isAllAccountsRateLimitedResponse,
+  isLocalPoolExhaustedResult, isAccountOverloadResult,
+  isProviderCircuitOpenResult,
   clampComboDepth,
   shouldSkipForPredictedTtft,
   shouldRecordProviderBreakerFailure,
@@ -144,6 +146,7 @@ import {
   getExhaustedTargetSkipReason,
 } from "./combo/comboPredicates.ts";
 import { applyComboTargetExhaustion } from "./combo/targetExhaustion.ts";
+import { isCodexAccountOverloadFailure } from "./codexConnectionHealth.ts";
 import { executeRuntimeUnitCombo } from "./combo/runtimeUnits.ts";
 import { isRecord } from "./combo/comboData.ts";
 import {
@@ -1772,6 +1775,7 @@ export async function handleComboChat({
                     isStreamReadinessFailure: false,
                     status: qualityStatus,
                     sameProviderNext: sameProviderNextOnQuality,
+                    isAccountOverloadOnly: isCodexAccountOverloadFailure(provider, qualityStatus, lastError, quality.errorCode),
                   })
                 ) {
                   recordProviderFailure(provider, log, effectiveConnectionId, profile);
@@ -2217,6 +2221,9 @@ export async function handleComboChat({
               status: result.status,
               sameProviderNext,
               skipProviderBreaker: fallbackResult.skipProviderBreaker,
+              isLocalPoolExhausted: isLocalPoolExhaustedResult(result),
+              isProviderCircuitOpen: isProviderCircuitOpenResult(result, errorText),
+              isAccountOverloadOnly: isAccountOverloadResult(result) || isCodexAccountOverloadFailure(provider, result.status, errorText, structuredError?.code, structuredError?.type),
             })
           ) {
             const isQueueTimeout =
@@ -2975,6 +2982,7 @@ async function handleRoundRobinCombo({
                   isStreamReadinessFailure: false,
                   status: rrQualityStatus,
                   sameProviderNext: sameProviderNextRr,
+                  isAccountOverloadOnly: isCodexAccountOverloadFailure(provider, rrQualityStatus, lastError, quality.errorCode),
                 })
               ) {
                 recordProviderFailure(provider, log, rrEffectiveConnectionId, profile);

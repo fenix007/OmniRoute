@@ -83,6 +83,7 @@ import * as log from "../utils/logger";
 import { fisherYatesShuffle, getNextFromDeckSync } from "@/shared/utils/shuffleDeck";
 import { selectCodexDeadlineConnection } from "./codexQuotaDeadlineRouting";
 import { recordCodexOverloadCooldownMs } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
+import { recordKiroRateLimitCooldownMs, resolveKiroActiveCooldownExtensionMs, resolveKiroRetryAfterFloorMs } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
 import { resolveSessionIdentity } from "@omniroute/open-sse/services/sessionIdentity.ts";
 import { inspectSessionAccountAffinity } from "@/lib/db/sessionAccountAffinity";
 import { buildSessionRouting } from "./sessionRoutingDiagnostics";
@@ -1984,11 +1985,7 @@ export async function markAccountUnavailable(
   provider: string | null = null,
   model: string | null = null,
   providerProfile = null,
-  options: {
-    persistUnavailableState?: boolean;
-    /** Caller is the combo engine — it records its own model-level lockouts. */
-    isCombo?: boolean;
-  } = {}
+  options: { persistUnavailableState?: boolean; isCombo?: boolean; retryAfterMs?: number | null; failureKind?: string | null; errorCode?: string | null; errorType?: string | null } = {}
 ) {
   const currentMutex = markMutexes.get(connectionId) || Promise.resolve();
   let resolveMutex: (() => void) | undefined;
@@ -2030,14 +2027,14 @@ export async function markAccountUnavailable(
       ? cooldownUntilMs(conn.rateLimitedUntil)
       : NaN;
     if (Number.isFinite(existingCooldownMs) && existingCooldownMs > Date.now()) {
-      log.info(
-        "AUTH",
-        `${connectionId.slice(0, 8)} already marked unavailable (until ${conn?.rateLimitedUntil}), skipping duplicate mark`
-      );
-      return {
-        shouldFallback: true,
-        cooldownMs: existingCooldownMs - Date.now(),
-      };
+      const remainingMs = existingCooldownMs - Date.now();
+      const extendedMs = resolveKiroActiveCooldownExtensionMs(provider, connectionId, status, errorText, remainingMs, { failureKind: options.failureKind, retryAfterMs: options.retryAfterMs });
+      if (extendedMs > 0) {
+        await updateProviderConnection(connectionId, { rateLimitedUntil: getUnavailableUntil(extendedMs), lastErrorAt: new Date().toISOString() });
+        return { shouldFallback: true, cooldownMs: extendedMs };
+      }
+      log.info("AUTH", `${connectionId.slice(0, 8)} already marked unavailable (until ${conn?.rateLimitedUntil}), skipping duplicate mark`);
+      return { shouldFallback: true, cooldownMs: remainingMs };
     }
 
     // T09: Codex scope-aware lockout guard (codex vs spark independent pools).
@@ -2255,7 +2252,9 @@ export async function markAccountUnavailable(
       ? 0
       : Math.max(
           rawCooldownMs,
-          recordCodexOverloadCooldownMs(provider, connectionId, status, errorText)
+          recordCodexOverloadCooldownMs(provider, connectionId, status, errorText, Date.now(), options.errorCode, options.errorType),
+          recordKiroRateLimitCooldownMs(provider, connectionId, status, errorText, { reason, failureKind: options.failureKind }),
+          resolveKiroRetryAfterFloorMs(provider, status, options.retryAfterMs)
         );
 
     // ── #3027: per-model subscription/permission 403 → model-only lockout ──

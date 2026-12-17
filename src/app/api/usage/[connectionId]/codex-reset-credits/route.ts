@@ -32,10 +32,17 @@ export async function GET(
         ? sanitizeErrorMessage(error.message) || "Codex reset-credit request failed."
         : "Codex reset-credit request failed.";
 
-    console.error("[API] GET /api/usage/[connectionId]/codex-reset-credits failed", {
-      status,
-      code,
-    });
+    const upstreamStatus = error instanceof CodexResetCreditError ? error.upstreamStatus : null;
+    const fromBackoff = error instanceof CodexResetCreditError && error.fromBackoff;
+
+    if (!fromBackoff) {
+      console.warn("[API] GET /api/usage/[connectionId]/codex-reset-credits failed", {
+        connectionId: parsed.data.slice(0, 8),
+        status,
+        code,
+        upstreamStatus,
+      });
+    }
 
     return NextResponse.json({ code, error: message }, { status });
   }

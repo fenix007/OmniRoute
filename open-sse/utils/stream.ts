@@ -31,6 +31,7 @@ import {
   sanitizeStreamingChunk,
 } from "../handlers/responseSanitizer.ts";
 import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
+import { extractStructuredHttpStatus, isStreamContextOverflowMessage, isStreamRateLimitMessage, isNonOverflowExplicitStatus, resolveTerminalClientStreamErrorCode, resolveExplicitOverloadStreamErrorCode } from "./contextOverflowPatterns.ts";
 import {
   shouldDropResponsesCommentaryEvent,
   createTranslateCommentaryFilter,
@@ -89,6 +90,10 @@ export const PENDING_REQUEST_CLEARED_MARKER = "__omniroutePendingRequestCleared"
 function markPendingRequestCleared(error: Error): Error {
   (error as Error & Record<string, unknown>)[PENDING_REQUEST_CLEARED_MARKER] = true;
   return error;
+}
+
+function createStreamFailureError(message: string, statusCode: number, code?: string, type?: string): Error {
+  return markPendingRequestCleared(Object.assign(new Error(message), { statusCode, code, ...(type ? { type } : {}) }));
 }
 
 type StreamLogger = {
@@ -352,17 +357,6 @@ function toResponsesCompletedWithToolCalls(parsed: JsonRecord, toolCalls: ToolCa
   };
 }
 
-function toStreamFailureStatus(value: unknown): number | null {
-  if (typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599) {
-    return value;
-  }
-  if (typeof value === "string" && /^\d{3}$/.test(value.trim())) {
-    const parsed = Number(value.trim());
-    return parsed >= 400 && parsed <= 599 ? parsed : null;
-  }
-  return null;
-}
-
 const STREAM_RATE_LIMIT_KEYWORDS = [
   "usage_limit_reached",
   "rate_limit",
@@ -404,21 +398,26 @@ function normalizeStreamFailurePayload(payload: unknown): StreamFailurePayload |
       : typeof record.message === "string" && record.message.trim()
         ? record.message
         : "Upstream failure";
-  const status =
-    toStreamFailureStatus(error.status_code) ??
-    toStreamFailureStatus(error.status) ??
-    toStreamFailureStatus(response.status_code) ??
-    toStreamFailureStatus(response.status) ??
-    toStreamFailureStatus(record.status_code) ??
-    toStreamFailureStatus(record.status) ??
-    (looksLikeStreamRateLimit(code, type || "", message) ? 429 : 502);
-
-  return {
-    status,
-    message,
-    code,
-    ...(type ? { type } : {}),
-  };
+  const explicitStatus = extractStructuredHttpStatus(error, response, record);
+  const isRateLimited =
+    explicitStatus === 429 ||
+    looksLikeStreamRateLimit(code, type || "", message) ||
+    isStreamRateLimitMessage(code, type || "", message);
+  if (isRateLimited) {
+    return { status: 429, message, code, ...(type ? { type } : {}) };
+  }
+  if (!isNonOverflowExplicitStatus(explicitStatus)) {
+    if (isStreamContextOverflowMessage(message, code, type || "")) {
+      return { status: 400, message, code: "context_length_exceeded", type: "invalid_request_error" };
+    }
+    const terminalClientCode = resolveTerminalClientStreamErrorCode(code, type, message);
+    if (terminalClientCode) {
+      return { status: 400, message, code: terminalClientCode, type: "invalid_request_error" };
+    }
+  }
+  const status = explicitStatus ?? 502;
+  const overloadCode = status >= 500 ? resolveExplicitOverloadStreamErrorCode(code, type) : null;
+  return { status, message, code: overloadCode || code, ...(type ? { type } : {}) };
 }
 
 type ClaudeEmptyResponseLifecycle = {
@@ -1873,12 +1872,6 @@ export function createSSEStream(options: StreamOptions = {}) {
 
             output = passthroughEventPrefix.prefixData(output, line);
 
-            if (clientPayload) {
-              clientPayloadCollector.push(clientPayload);
-            }
-
-            reqLogger?.appendConvertedChunk?.(output);
-            controller.enqueue(encoder.encode(output));
             if (failurePayload) {
               let failureHandled = false;
               if (onFailure) {
@@ -1891,10 +1884,22 @@ export function createSSEStream(options: StreamOptions = {}) {
                 clearPendingRequestFromStream();
               }
               controller.error(
-                markPendingRequestCleared(new Error(failurePayload.message || "Upstream failure"))
+                createStreamFailureError(
+                  failurePayload.message || "Upstream failure",
+                  failurePayload.status,
+                  failurePayload.code,
+                  failurePayload.type
+                )
               );
               return;
             }
+
+            if (clientPayload) {
+              clientPayloadCollector.push(clientPayload);
+            }
+
+            reqLogger?.appendConvertedChunk?.(output);
+            controller.enqueue(encoder.encode(output));
             if (!trimmed) {
               clearPendingPassthroughEvent();
             }
@@ -2554,7 +2559,9 @@ export function createSSEStream(options: StreamOptions = {}) {
             }
             // Erroring a TransformStream discards queued deltas and the failure terminal.
             if (!failureTerminalEmitted) {
-              controller.error(markPendingRequestCleared(new Error(errorBody.error.message)));
+              controller.error(
+                createStreamFailureError(errorBody.error.message, err.status, err.code, err.type)
+              );
             }
             return;
           }

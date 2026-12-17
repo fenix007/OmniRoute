@@ -1,5 +1,6 @@
 import { connectionHasExtraKeys } from "@omniroute/open-sse/services/apiKeyRotator.ts";
 import { HTTP_STATUS } from "@omniroute/open-sse/config/constants.ts";
+import { isStreamContextOverflowMessage } from "@omniroute/open-sse/utils/contextOverflowPatterns.ts";
 import { isLocalStreamLifecycleError } from "../../shared/utils/circuitBreaker";
 import { markAccountUnavailable } from "../services/auth";
 import { evictSessionAffinityOnStreamFailure } from "../services/sessionAffinityPin";
@@ -37,6 +38,12 @@ export async function handleBreakerStreamFailure({
   ) {
     return;
   }
+  if (
+    failureStatus === HTTP_STATUS.BAD_REQUEST &&
+    isStreamContextOverflowMessage(String(failure?.message || ""), failureCode)
+  ) {
+    return;
+  }
   const extraKeys = (credentials.providerSpecificData?.extraApiKeys as string[] | undefined) ?? [];
   const hasExtraKeys = extraKeys.length > 0 || connectionHasExtraKeys(credentials.connectionId);
   if (failureStatus === 401 && hasExtraKeys) {
@@ -60,6 +67,10 @@ export async function handleBreakerStreamFailure({
     provider,
     model,
     providerProfile,
-    { isCombo }
+    {
+      isCombo,
+      errorCode: failureCode,
+      errorType: typeof failure?.type === "string" ? failure.type : null,
+    }
   );
 }

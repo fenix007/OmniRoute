@@ -406,12 +406,8 @@ export function createStreamController({
   return controller;
 }
 
-function buildStreamErrorChunks(
-  errorMsg: string,
-  statusCode: number,
-  clientResponseFormat?: string | null
-) {
-  const statusMapping = getStreamErrorStatusMapping(statusCode);
+function buildStreamErrorChunks(errorMsg: string, statusCode: number, clientResponseFormat?: string | null, errorCode?: string | null, errorType?: string | null) {
+  const statusMapping = getStreamErrorStatusMapping(statusCode, errorCode, errorMsg, errorType);
 
   if (isResponsesClientFormat(clientResponseFormat)) {
     const errorEvent = {
@@ -423,6 +419,7 @@ function buildStreamErrorChunks(
           message: errorMsg,
           type: statusMapping.responses.type,
           code: statusMapping.responses.code,
+          status_code: statusMapping.statusCode,
         },
       },
     };
@@ -436,6 +433,7 @@ function buildStreamErrorChunks(
       error: {
         type: statusMapping.claude.type,
         message: errorMsg,
+        status_code: statusMapping.statusCode,
       },
     };
 
@@ -455,6 +453,7 @@ function buildStreamErrorChunks(
       message: errorMsg,
       type: statusMapping.responses.type,
       code: statusMapping.responses.code,
+      status_code: statusMapping.statusCode,
     },
   };
 
@@ -619,10 +618,11 @@ export function createDisconnectAwareStream(transformStream, streamController) {
           const statusCode = getErrorStatusCode(error);
 
           try {
+            const errMeta = error as { code?: unknown; type?: unknown } | null;
             for (const chunk of buildStreamErrorChunks(
-              errorMsg,
-              statusCode,
-              streamController.clientResponseFormat
+              errorMsg, statusCode, streamController.clientResponseFormat,
+              typeof errMeta?.code === "string" ? errMeta.code : undefined,
+              typeof errMeta?.type === "string" ? errMeta.type : undefined
             )) {
               controller.enqueue(chunk);
             }

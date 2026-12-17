@@ -35,6 +35,10 @@ const MAX_SAMPLES = 200;
 
 const OVERLOAD_PATTERN =
   /overloaded|at capacity|server_is_overloaded|service_unavailable|temporarily unavailable/i;
+// Structured codes/types must match explicit overload signals and NEVER match
+// the generic HTTP-503 default code "service_unavailable" synthesized by buildErrorBody().
+const OVERLOAD_CODE_PATTERN =
+  /overloaded|at[_ -]?capacity|server_is_overloaded|capacity_exhausted/i;
 
 interface ConnectionEvents {
   overloads: number[];
@@ -69,11 +73,38 @@ function median(values: number[]): number | null {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-export function isCodexOverloadFailure(status: number, errorText: unknown): boolean {
+export function isCodexProvider(provider: string | null | undefined): boolean {
+  if (typeof provider !== "string") return false;
+  const normalized = provider.trim().toLowerCase();
+  return normalized === "codex" || normalized === "cx";
+}
+
+export function isCodexOverloadFailure(
+  status: number,
+  errorText: unknown,
+  errorCode?: unknown,
+  errorType?: unknown
+): boolean {
+  if (status !== 502 && status !== 503 && status !== 529) {
+    return false;
+  }
+  if (typeof errorText === "string" && OVERLOAD_PATTERN.test(errorText)) {
+    return true;
+  }
+  return [errorCode, errorType].some(
+    (value) => typeof value === "string" && OVERLOAD_CODE_PATTERN.test(value)
+  );
+}
+
+export function isCodexAccountOverloadFailure(
+  provider: string | null | undefined,
+  status: number,
+  errorText: unknown,
+  errorCode?: unknown,
+  errorType?: unknown
+): boolean {
   return (
-    (status === 502 || status === 503 || status === 529) &&
-    typeof errorText === "string" &&
-    OVERLOAD_PATTERN.test(errorText)
+    isCodexProvider(provider) && isCodexOverloadFailure(status, errorText, errorCode, errorType)
   );
 }
 
@@ -106,9 +137,15 @@ export function recordCodexOverloadCooldownMs(
   connectionId: string,
   status: number,
   errorText: unknown,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  errorCode?: unknown,
+  errorType?: unknown
 ): number {
-  if (provider !== "codex" || !connectionId || !isCodexOverloadFailure(status, errorText)) {
+  if (
+    !isCodexProvider(provider) ||
+    !connectionId ||
+    !isCodexOverloadFailure(status, errorText, errorCode, errorType)
+  ) {
     return 0;
   }
   recordCodexOverload(connectionId, nowMs);

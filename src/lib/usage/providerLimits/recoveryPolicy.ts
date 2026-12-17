@@ -4,6 +4,7 @@ import {
   isClaudeExtraUsageQueued,
 } from "@/lib/providers/claudeExtraUsage";
 import { rotationGroupFor } from "@omniroute/open-sse/services/refreshSerializer.ts";
+import { isKiroProvider } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
 import { isRecord } from "./quotaNormalize";
 import type { JsonRecord, ProviderConnectionLike } from "./types";
 
@@ -122,6 +123,7 @@ function hasActiveCooldown(rateLimitedUntil: string | null | undefined, nowMs: n
 }
 
 function isRateLimitErrorClearedByQuota(connection: ProviderConnectionLike): boolean {
+  if (isKiroProvider(connection.provider)) return false;
   const code = Number(connection.errorCode);
   if (Number.isFinite(code) && code >= 500) return false;
   if (connection.lastErrorType === "rate_limited") return true;

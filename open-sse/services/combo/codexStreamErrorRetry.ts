@@ -154,6 +154,7 @@ function isRetryableCodexStreamQuality(
     args.clientRequestedStream &&
     attempt.quality.valid === false &&
     attempt.quality.reason === "streaming upstream error" &&
+    attempt.quality.status !== 400 &&
     !attempt.quality.terminalResponse &&
     isCodexStreamRetryProvider(args.provider, args.modelStr) &&
     !pinnedConnectionId &&

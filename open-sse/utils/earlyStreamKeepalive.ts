@@ -27,6 +27,8 @@
  *     so a client can still tell a retryable 5xx/429 from a terminal 4xx.
  */
 
+import { isStreamContextOverflowMessage } from "./contextOverflowPatterns.ts";
+
 const ENCODER = new TextEncoder();
 const KEEPALIVE_FRAME = ENCODER.encode(": omniroute-keepalive\n\n");
 // Anthropic Messages-format keepalive: a REAL `ping` SSE event, not a comment.
@@ -126,18 +128,33 @@ function looksLikeCapacityFailure(message: string): boolean {
  * capacity failure must arrive with a code it recognizes as retryable rather than the
  * generic `server_error` it treats as terminal.
  */
-function responsesErrorCode(status: number, message: string): string {
+function responsesErrorCode(status: number, message: string, bodyCode?: string | null): string {
   if (status === 429) return "rate_limit_exceeded";
   if (status === 401) return "authentication_error";
   if (status === 403) return "permission_error";
   if (status === 404) return "not_found";
   if (status === 413) return "request_too_large";
+  if (status === 400 && isStreamContextOverflowMessage(message, bodyCode)) {
+    return "context_length_exceeded";
+  }
   if (status >= 400 && status < 500) return "invalid_request_error";
   // Provider capacity failures reach us as 502/503 (529 upstream); when a gateway
   // flattens them all onto 502 the message is the only discriminator left.
   if (status === 502 || status === 503 || status === 529) return "server_overloaded";
   if (looksLikeCapacityFailure(message)) return "server_overloaded";
   return "server_error";
+}
+
+function readErrorCode(bodyText: string): string | null {
+  const trimmed = bodyText.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: { code?: unknown }; code?: unknown };
+    const candidate = parsed?.error?.code ?? parsed?.code;
+    return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Best-effort extraction of a human-readable message from either error shape. */
@@ -184,6 +201,7 @@ export function buildErrorFrameData(
   // Responses API envelope, mirroring the shape the codex executor already emits for
   // upstream failures (open-sse/executors/codex.ts) so clients see one consistent
   // failure event: the status travels in `status_code`, as it does there.
+  const bodyCode = readErrorCode(bodyText);
   return JSON.stringify({
     type: "response.failed",
     response: {
@@ -191,7 +209,7 @@ export function buildErrorFrameData(
       status: "failed",
       error: {
         type: status >= 400 && status < 500 ? "invalid_request_error" : "server_error",
-        code: responsesErrorCode(status, message),
+        code: responsesErrorCode(status, message, bodyCode),
         message,
         status_code: status,
       },
