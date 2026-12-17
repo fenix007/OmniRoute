@@ -2032,3 +2032,8 @@ and license policy are unchanged.
 - **Pre-parse admission guard on `/v1/responses` and `/v1/messages` (`src/shared/middleware/chatBodyAdmission.ts`, `src/middleware/promptInjectionGuard.ts`, `src/app/api/v1/responses/route.ts`, `src/app/api/v1/messages/route.ts`):**
   - Added opt-in `{ admissionGuard: true }` to `withInjectionGuard()` so `checkChatAdmission()` runs before `request.clone()` / `cloned.json()`, enabled it on `POST /v1/responses` and `POST /v1/messages`, and tagged heap-pressure 503 responses with `X-OmniRoute-Local-Error: heap_pressure` while preserving the existing JSON error envelope.
 - **Regression coverage:** `tests/unit/memory-leak-overflow-admission.test.ts` (registered in `stryker.conf.json`).
+
+## Fix SQLite auto-cleanup column names for `mcp_tool_audit` and `a2a_task_events` — 2026-12-17
+
+- Fixed `cleanupMcpAudit()` and `cleanupA2aEvents()` in `src/lib/db/cleanup.ts` to filter on `created_at < datetime(?)` instead of the non-existent `timestamp` column (which logged `SqliteError: no such column: timestamp` on every startup and 6h cleanup tick), and aligned `src/lib/compliance/index.ts` `mcp_tool_audit` retention cleanup with `datetime(?)` to match `DEFAULT (datetime('now'))`.
+- Regression coverage: `tests/unit/cleanup-column-fix.test.mjs` and `tests/unit/db-cleanup-mcp-a2a.test.ts`.

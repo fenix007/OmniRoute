@@ -57,10 +57,7 @@ test("cleanup: has background scheduler (startCleanupScheduler)", () => {
     source.includes("startCleanupScheduler"),
     "must export startCleanupScheduler for periodic background cleanup"
   );
-  assert.ok(
-    source.includes("CLEANUP_INTERVAL_MS"),
-    "must have a cleanup interval constant"
-  );
+  assert.ok(source.includes("CLEANUP_INTERVAL_MS"), "must have a cleanup interval constant");
   assert.ok(
     source.includes("VACUUM"),
     "scheduler must run VACUUM after deletes to reclaim disk space"
@@ -80,33 +77,38 @@ test("cleanup: scheduler is wired into server-init.ts", () => {
   );
 });
 
-test("cleanup: mcp_tool_audit uses correct table name (not 'mcp_audit_log')", () => {
+test("cleanup: mcp_tool_audit uses correct table and created_at column (not 'mcp_audit_log' or 'timestamp')", () => {
   assert.ok(
-    source.includes("DELETE FROM mcp_tool_audit WHERE"),
-    "must use correct table name mcp_tool_audit"
+    source.includes("DELETE FROM mcp_tool_audit WHERE created_at < datetime(?)"),
+    "must use table mcp_tool_audit with created_at < datetime(?)"
   );
   assert.ok(
     !source.includes("DELETE FROM mcp_audit_log WHERE"),
     "must NOT use non-existent table name mcp_audit_log"
   );
+  assert.ok(
+    !source.includes("DELETE FROM mcp_tool_audit WHERE timestamp"),
+    "must NOT use non-existent column timestamp on mcp_tool_audit"
+  );
 });
 
-test("cleanup: a2a_task_events uses correct table name (not 'a2a_events')", () => {
+test("cleanup: a2a_task_events uses correct table and created_at column (not 'a2a_events' or 'timestamp')", () => {
   assert.ok(
-    source.includes("DELETE FROM a2a_task_events WHERE"),
-    "must use correct table name a2a_task_events"
+    source.includes("DELETE FROM a2a_task_events WHERE created_at < datetime(?)"),
+    "must use table a2a_task_events with created_at < datetime(?)"
   );
   assert.ok(
     !source.includes("DELETE FROM a2a_events WHERE"),
     "must NOT use non-existent table name a2a_events"
   );
+  assert.ok(
+    !source.includes("DELETE FROM a2a_task_events WHERE timestamp"),
+    "must NOT use non-existent column timestamp on a2a_task_events"
+  );
 });
 
 test("cleanup: memories uses correct table name (not 'memory_entries')", () => {
-  assert.ok(
-    source.includes("DELETE FROM memories WHERE"),
-    "must use correct table name memories"
-  );
+  assert.ok(source.includes("DELETE FROM memories WHERE"), "must use correct table name memories");
   assert.ok(
     !source.includes("DELETE FROM memory_entries WHERE"),
     "must NOT use non-existent table name memory_entries"

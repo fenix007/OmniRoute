@@ -420,8 +420,7 @@ export function countAuditLog(filter: AuditLogFilter = {}) {
   ensureAuditLogSchema(db);
   const { where, params } = buildAuditLogQuery(filter);
   const row = db.prepare(`SELECT COUNT(*) as count FROM audit_log ${where}`).get(...params) as
-    | { count?: number }
-    | undefined;
+    { count?: number } | undefined;
   return Number(row?.count || 0);
 }
 
@@ -557,7 +556,10 @@ export async function cleanupExpiredLogs() {
   }
 
   try {
-    const r6 = db.prepare("DELETE FROM mcp_tool_audit WHERE created_at < ?").run(mcpCutoff);
+    // created_at defaults to SQLite datetime('now') ("YYYY-MM-DD HH:MM:SS").
+    const r6 = db
+      .prepare("DELETE FROM mcp_tool_audit WHERE created_at < datetime(?)")
+      .run(mcpCutoff);
     deletedMcpAuditLogs = r6.changes;
   } catch {
     /* table may not exist */
