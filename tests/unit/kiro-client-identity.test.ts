@@ -23,10 +23,10 @@ import {
 } from "../../open-sse/services/kiroModels.ts";
 import { getKiroUsage } from "../../open-sse/services/usage/kiro.ts";
 
-test("KIRO_IDE_VERSION_PIN is updated to 1.7.43 and shared with providerHeaderProfiles", () => {
-  assert.equal(KIRO_IDE_VERSION_PIN, "1.7.43");
-  assert.match(KIRO_SDK_USER_AGENT, /api\/codewhispererstreaming#1\.0\.0 m\/E KiroIDE-1\.7\.43$/);
-  assert.equal(KIRO_AMZ_USER_AGENT, "aws-sdk-js/1.0.0 KiroIDE-1.7.43");
+test("KIRO_IDE_VERSION_PIN is updated to 1.7.54 and shared with providerHeaderProfiles", () => {
+  assert.equal(KIRO_IDE_VERSION_PIN, "1.7.54");
+  assert.match(KIRO_SDK_USER_AGENT, /api\/codewhispererstreaming#1\.0\.0 m\/E KiroIDE-1\.7\.54$/);
+  assert.equal(KIRO_AMZ_USER_AGENT, "aws-sdk-js/1.0.0 KiroIDE-1.7.54");
 
   const serviceHeaders = getKiroServiceHeaders("application/json");
   assert.equal(serviceHeaders["User-Agent"], KIRO_SDK_USER_AGENT);
@@ -34,16 +34,16 @@ test("KIRO_IDE_VERSION_PIN is updated to 1.7.43 and shared with providerHeaderPr
 });
 
 test("isNewerKiroVersion and getKiroIdeVersion accept only strictly newer dotted triples", () => {
-  assert.equal(isNewerKiroVersion("1.7.44", "1.7.43"), true);
-  assert.equal(isNewerKiroVersion("1.8.0", "1.7.43"), true);
-  assert.equal(isNewerKiroVersion("2.0.0", "1.7.43"), true);
-  assert.equal(isNewerKiroVersion("1.7.43", "1.7.43"), false);
-  assert.equal(isNewerKiroVersion("1.7.2", "1.7.43"), false);
-  assert.equal(isNewerKiroVersion("0.10.32", "1.7.43"), false);
-  assert.equal(isNewerKiroVersion("not-a-version", "1.7.43"), false);
+  assert.equal(isNewerKiroVersion("1.7.55", "1.7.54"), true);
+  assert.equal(isNewerKiroVersion("1.8.0", "1.7.54"), true);
+  assert.equal(isNewerKiroVersion("2.0.0", "1.7.54"), true);
+  assert.equal(isNewerKiroVersion("1.7.54", "1.7.54"), false);
+  assert.equal(isNewerKiroVersion("1.7.2", "1.7.54"), false);
+  assert.equal(isNewerKiroVersion("0.10.32", "1.7.54"), false);
+  assert.equal(isNewerKiroVersion("not-a-version", "1.7.54"), false);
 
   assert.equal(getKiroIdeVersion("1.8.0"), "1.8.0");
-  assert.equal(getKiroIdeVersion("1.7.43"), KIRO_IDE_VERSION_PIN);
+  assert.equal(getKiroIdeVersion("1.7.54"), KIRO_IDE_VERSION_PIN);
   assert.equal(getKiroIdeVersion("1.7.25"), KIRO_IDE_VERSION_PIN);
   assert.equal(getKiroIdeVersion("1.7.2"), KIRO_IDE_VERSION_PIN);
   assert.equal(getKiroIdeVersion("1.0.0"), KIRO_IDE_VERSION_PIN);
@@ -54,7 +54,7 @@ test("resolveKiroUserAgentOverride rejects legacy and stale UAs, accepts strictl
   assert.equal(resolveKiroUserAgentOverride("AWS-SDK-JS/3.0.0 kiro-ide/1.0.0"), null);
   assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE"), null);
   assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE-1.4.121-abc"), null);
-  assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE-1.7.43-abc"), null);
+  assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE-1.7.54-abc"), null);
   assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE-1.7.2-abc"), null);
   assert.equal(resolveKiroUserAgentOverride("aws-sdk-js/1.0.0 KiroIDE-1.8.0\r\nInjected: 1"), null);
 
@@ -68,16 +68,16 @@ test("buildKiroUserAgentHeaders supports streaming/runtime clients and optional 
   const streaming = buildKiroUserAgentHeaders({ client: "streaming", machineId: "deadbeef" });
   assert.match(
     streaming["User-Agent"],
-    /api\/codewhispererstreaming#1\.0\.0 m\/E KiroIDE-1\.7\.43-deadbeef$/
+    /api\/codewhispererstreaming#1\.0\.0 m\/E KiroIDE-1\.7\.54-deadbeef$/
   );
-  assert.equal(streaming["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.43-deadbeef");
+  assert.equal(streaming["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.54-deadbeef");
 
   const runtime = buildKiroUserAgentHeaders({ client: "runtime", machineId: "cafebabe" });
   assert.match(
     runtime["User-Agent"],
-    /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.43-cafebabe$/
+    /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.54-cafebabe$/
   );
-  assert.equal(runtime["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.43-cafebabe");
+  assert.equal(runtime["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.54-cafebabe");
 });
 
 test("kiroVersionGateHint detects AWS version gate message", () => {
@@ -87,7 +87,7 @@ test("kiroVersionGateHint detects AWS version gate message", () => {
   assert.match(hint, /KIRO_IDE_VERSION/);
 });
 
-test("KiroExecutor.buildHeaders emits deterministic per-connection KiroIDE-1.7.43 headers and ignores stale KIRO_USER_AGENT", () => {
+test("KiroExecutor.buildHeaders emits deterministic per-connection KiroIDE-1.7.54 headers and ignores stale KIRO_USER_AGENT", () => {
   const prevUa = process.env.KIRO_USER_AGENT;
   const prevVer = process.env.KIRO_IDE_VERSION;
   try {
@@ -108,8 +108,8 @@ test("KiroExecutor.buildHeaders emits deterministic per-connection KiroIDE-1.7.4
       accessToken: "tok-2",
     });
 
-    assert.match(h1["User-Agent"], /KiroIDE-1\.7\.43-[a-f0-9]{64}$/);
-    assert.match(h1["X-Amz-User-Agent"], /^aws-sdk-js\/1\.0\.0 KiroIDE-1\.7\.43-[a-f0-9]{64}$/);
+    assert.match(h1["User-Agent"], /KiroIDE-1\.7\.54-[a-f0-9]{64}$/);
+    assert.match(h1["X-Amz-User-Agent"], /^aws-sdk-js\/1\.0\.0 KiroIDE-1\.7\.54-[a-f0-9]{64}$/);
     assert.equal(h1["User-Agent"], h2["User-Agent"]);
     assert.notEqual(h1["User-Agent"], h3["User-Agent"]);
 
@@ -128,7 +128,7 @@ test("KiroExecutor.buildHeaders emits deterministic per-connection KiroIDE-1.7.4
   }
 });
 
-test("kiroModels and usage/kiro send KiroIDE-1.7.43 runtime headers", async () => {
+test("kiroModels and usage/kiro send KiroIDE-1.7.54 runtime headers", async () => {
   clearKiroModelCache();
   let capturedModelHeaders: Record<string, string> = {};
   const fakeModelsFetch: typeof fetch = async (_url, init) => {
@@ -147,11 +147,11 @@ test("kiroModels and usage/kiro send KiroIDE-1.7.43 runtime headers", async () =
   assert.equal(modelsResult.source, "api");
   assert.match(
     capturedModelHeaders["User-Agent"],
-    /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.43-[a-f0-9]{64}$/
+    /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.54-[a-f0-9]{64}$/
   );
   assert.match(
     capturedModelHeaders["x-amz-user-agent"],
-    /^aws-sdk-js\/1\.0\.0 KiroIDE-1\.7\.43-[a-f0-9]{64}$/
+    /^aws-sdk-js\/1\.0\.0 KiroIDE-1\.7\.54-[a-f0-9]{64}$/
   );
 
   const originalFetch = globalThis.fetch;
@@ -185,9 +185,9 @@ test("kiroModels and usage/kiro send KiroIDE-1.7.43 runtime headers", async () =
     for (const hdrs of capturedUsageHeaders) {
       assert.match(
         hdrs["User-Agent"],
-        /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.43$/
+        /api\/codewhispererruntime#1\.0\.0 m\/N,E KiroIDE-1\.7\.54$/
       );
-      assert.equal(hdrs["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.43");
+      assert.equal(hdrs["X-Amz-User-Agent"], "aws-sdk-js/1.0.0 KiroIDE-1.7.54");
     }
   } finally {
     globalThis.fetch = originalFetch;
