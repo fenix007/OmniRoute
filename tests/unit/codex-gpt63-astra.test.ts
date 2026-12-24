@@ -123,9 +123,9 @@ test("GPT-6.3 Astra discovery exposes supported efforts without nested variant s
   }
 });
 
-test("GPT-6.3 Astra pricing, Fast tier, and Codex 0.179.0 identity are wired", () => {
-  assert.equal(getCodexClientVersion(), "0.179.0");
-  assert.equal(getCodexDefaultHeaders().Version, "0.179.0");
+test("GPT-6.3 Astra pricing, Fast tier, and Codex 0.180.0 identity are wired", () => {
+  assert.equal(getCodexClientVersion(), "0.180.0");
+  assert.equal(getCodexDefaultHeaders().Version, "0.180.0");
 
   for (const id of IDS) {
     const pricing = getPricingForModel("cx", id);

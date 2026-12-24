@@ -120,8 +120,8 @@ test("upstream identity stays pinned regardless of caller version or User-Agent"
         true,
         clientHeaders
       );
-      assert.equal(headers.Version, "0.179.0");
-      assert.equal(headers["User-Agent"], "codex-cli/0.179.0 (Windows 10.0.26200; x64)");
+      assert.equal(headers.Version, "0.180.0");
+      assert.equal(headers["User-Agent"], "codex-cli/0.180.0 (Windows 10.0.26200; x64)");
     }
   }
 });
