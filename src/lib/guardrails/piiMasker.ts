@@ -7,6 +7,7 @@ import { recordPiiDetections } from "@/lib/pii/piiDetectionStats";
 
 import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
 import { resolveGuardrailPolicy } from "./anonPolicy";
+import { injectAnonPromptPolicy } from "./promptPolicyInjector";
 
 type PiiDetection = {
   count: number;
@@ -24,16 +25,22 @@ export function isRequestPiiMaskingEnabled() {
   return isFeatureFlagEnabled("PII_REDACTION_ENABLED");
 }
 
-function ruleOptions(redact: boolean, tokenize?: Tokenize) {
+function ruleOptions(redact: boolean, tokenize?: Tokenize, includeOptIn = false) {
   // The operator's per-type selection and custom rules only apply while masking
   // is on; with the flag off detection stays exactly the built-in scan.
   if (!redact) return undefined;
   const config = getPiiRuleConfig();
-  return tokenize ? { ...config, tokenize } : config;
+  const base = includeOptIn ? { ...config, includeOptIn: true } : config;
+  return tokenize ? { ...base, tokenize } : base;
 }
 
-function sanitizeStringValue(text: string, redact: boolean, tokenize?: Tokenize) {
-  const result = processPII(text, redact, ruleOptions(redact, tokenize));
+function sanitizeStringValue(
+  text: string,
+  redact: boolean,
+  tokenize?: Tokenize,
+  includeOptIn = false
+) {
+  const result = processPII(text, redact, ruleOptions(redact, tokenize, includeOptIn));
   return {
     detections: result.detections,
     modified: result.text !== text,
@@ -45,7 +52,8 @@ function applyToContentValue(
   value: unknown,
   detections: PiiDetection[],
   redact: boolean,
-  tokenize?: Tokenize
+  tokenize?: Tokenize,
+  includeOptIn = false
 ): { modified: boolean; value: unknown } {
   let modified = false;
   let nextValue = value;
@@ -58,7 +66,7 @@ function applyToContentValue(
     },
   ];
   const mask = (text: string) => {
-    const result = sanitizeStringValue(text, redact, tokenize);
+    const result = sanitizeStringValue(text, redact, tokenize, includeOptIn);
     detections.push(...result.detections);
     modified ||= result.modified;
     return result.text;
@@ -217,13 +225,13 @@ function cloneAndMaskRequestPayload(
   let modified = false;
 
   const sanitizeText = (text: string) => {
-    const result = sanitizeStringValue(text, redact, tokenize);
+    const result = sanitizeStringValue(text, redact, tokenize, forceRedact);
     detections.push(...result.detections);
     modified ||= result.modified;
     return result.text;
   };
   const sanitizeContent = (value: unknown) => {
-    const result = applyToContentValue(value, detections, redact, tokenize);
+    const result = applyToContentValue(value, detections, redact, tokenize, forceRedact);
     modified ||= result.modified;
     return result.value;
   };
@@ -322,8 +330,20 @@ export class PIIMaskerGuardrail extends BaseGuardrail {
   }
 
   async preCall(payload: unknown, context: GuardrailContext): Promise<GuardrailResult<unknown>> {
+    const policy = resolveGuardrailPolicy(context?.guardrailPolicy);
     const result = maskWithOptionalVault(payload, context);
-    if (!result.modified) {
+    let finalPayload = result.payload;
+    let modified = result.modified;
+
+    if (policy.mode === "enforce_anon") {
+      const injected = injectAnonPromptPolicy(finalPayload, context?.endpoint);
+      if (injected.modified) {
+        finalPayload = injected.payload;
+        modified = true;
+      }
+    }
+
+    if (!modified) {
       return {
         block: false,
         meta: result.detections.length > 0 ? { detections: result.detections.length } : null,
@@ -332,8 +352,8 @@ export class PIIMaskerGuardrail extends BaseGuardrail {
 
     return {
       block: false,
-      meta: { detections: result.detections.length, redacted: true },
-      modifiedPayload: result.payload,
+      meta: { detections: result.detections.length, redacted: result.modified },
+      modifiedPayload: finalPayload,
     };
   }
 

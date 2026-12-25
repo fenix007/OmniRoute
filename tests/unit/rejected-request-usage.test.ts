@@ -136,12 +136,42 @@ test("combo-exhausted rejection persists the client request body for dashboard i
   });
 });
 
+test("a rejected request log redacts a credential inside message content", async () => {
+  const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+  await recordRejectedRequestUsage({
+    status: 503,
+    model: "default",
+    requestedModel: "default",
+    provider: "-",
+    endpoint: "/v1/chat/completions",
+    error: "[503] Pipeline gate rejected",
+    apiKeyId: "key-cred-reject",
+    apiKeyName: "cred-reject-test",
+    correlationId: "corr-cred-reject",
+    startTime: Date.now() - 10,
+    requestBody: { model: "default", messages: [{ role: "user", content: "key " + secret }] },
+  });
+  let rejected: { id: string } | undefined;
+  for (let i = 0; i < 50 && !rejected; i++) {
+    const logs = await callLogs.getCallLogs({});
+    const list = (logs.logs ?? logs) as Array<{ id: string; apiKeyName?: string | null }>;
+    rejected = list.find((row) => row.apiKeyName === "cred-reject-test");
+    if (!rejected) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(rejected, "expected the rejected call log");
+  const detail = await callLogs.getCallLogById(rejected.id);
+  const stored = JSON.stringify(detail);
+  assert.equal(stored.includes(secret), false);
+  assert.equal(stored.includes("[REDACTED:openai_compatible]"), true);
+});
+
 // #12150 P2 item 7: recordRejectedRequestUsage persists the raw client body for
 // a request rejected BEFORE the guardrail chain runs (circuit-breaker-open /
 // combo-exhausted), so the video-bridge guardrail never got a chance to redact
 // the transcript. The body is persisted defensively through
 // redactVideoTranscriptFieldsForLog, so a rejected video request's stored log
 // never retains the raw transcript cues.
+
 test("#12150 P2 item 7: a rejected request's persisted body has its video transcript redacted", async () => {
   const SECRET = "top secret cue text";
   await recordRejectedRequestUsage({
@@ -272,4 +302,29 @@ test("#8867: falls back to 'combo' when there is no name, and 'auto' never leaks
   assert.equal(resolveRejectedComboProvider("", ""), "combo");
   // bare "auto" (no slash) is NOT a family request — it must not be collapsed
   assert.equal(resolveRejectedComboProvider("auto", "named-combo"), "named-combo");
+});
+
+test("admission rejection keeps per-key usage when log body preparation fails", async () => {
+  const { logAdmissionRejection } = await import("../../src/sse/handlers/admissionRejectionLog.ts");
+  const response = Response.json({ error: { message: "ordinary rejection" } }, { status: 503 });
+  await logAdmissionRejection(response, {
+    path: "/v1/chat/completions",
+    model: "example-model",
+    get requestBody() {
+      throw new Error("fixture: log preparation unavailable");
+    },
+    apiKeyId: "key-log-unavailable",
+    apiKeyName: "log-unavailable",
+    correlationId: "fixture",
+  });
+  const rows = (await usageHistory.getUsageDb()).data.history.filter(
+    (row: { apiKeyId?: string | null }) => row.apiKeyId === "key-log-unavailable"
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].success, false);
+  const logs = await callLogs.getCallLogs({});
+  const list = (logs.logs ?? logs) as Array<{ apiKeyName?: string | null }>;
+  assert.equal(list.filter((row) => row.apiKeyName === "log-unavailable").length, 0);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: { message: "ordinary rejection" } });
 });

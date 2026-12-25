@@ -20,7 +20,11 @@ import {
   wantsProgress as defaultWantsProgress,
 } from "../../utils/progressTracker.ts";
 import { createPiiSseTransform as defaultPiiSse } from "@/lib/streamingPiiTransform";
-import { isPiiTransformEnabled, resolvePiiGate } from "@/lib/streamingPiiTransform";
+import {
+  isAnonResponseSanitizationForced,
+  isPiiTransformEnabled,
+  resolvePiiGate,
+} from "@/lib/streamingPiiTransform";
 
 // Single seam to the PII stream module: streamingTail resolves the per-request gate through this
 // file instead of importing src/ itself (boundary ratchet, quality-baseline.json).
@@ -97,6 +101,7 @@ export function isStreamMaskingActive(
   args: MaskingGateArgs,
   isFeatureFlagEnabled: typeof defaultFeatureFlag = defaultFeatureFlag
 ): boolean {
+  if (isAnonResponseSanitizationForced()) return true;
   if (credentialMaskingOn(args)) return true;
   if (!piiMaskingGateOpen(args)) return false;
   return (
@@ -117,6 +122,8 @@ export function assembleStreamingPipeline(
     responseHeaders: Record<string, string>;
     credentialRedactionEnabled?: boolean;
     credentialDisabledGuardrails?: string[];
+    /** Force bounded fail-closed `/anon/v1/*` credential + PII SSE transforms. */
+    enforceAnon?: boolean;
     /** Names the caller asked to skip. Absent means no opt-out: when the
      * request carries `pii-masker`, both PII insertions are skipped so the
      * bytes pass through untouched, matching the non-streaming guardrail. */
@@ -154,18 +161,54 @@ export function assembleStreamingPipeline(
     }
   );
   // Credential redaction runs before the PII transform, as the guardrails do: the broad phone
-  // rule would otherwise rewrite the digit middle of a token. Opt-in, gated per request by
-  // the same flag and opt-out name as the non-streaming post-call guardrail. Off or opted
-  // out enqueues no transform, so bytes pass through untouched.
-  if (credentialMaskingOn(args)) {
-    piiStream = piiStream.pipeThrough(deps.createCredentialSseTransform());
-  }
+  // rule would otherwise rewrite the digit middle of a token. Opt-in on standard `/v1/*`,
+  // gated per request by the same flag and opt-out name as the non-streaming post-call guardrail.
+  // Under `enforce_anon`, BOTH bounded fail-closed transforms (512c / 256 KiB) are mandatory
+  // regardless of global flags or caller opt-outs, aborting upstream and emitting the exact
+  // protocol terminal error frame on sanitizer error or buffer overflow.
+  const enforceAnon = args.enforceAnon ?? isAnonResponseSanitizationForced();
+  const failClosedState = enforceAnon ? { tripped: false } : undefined;
+  const onFailClosed = enforceAnon
+    ? () => {
+        try {
+          args.streamController.abort(new Error("guardrail_fail_closed"));
+        } catch {}
+      }
+    : undefined;
 
-  if (piiMaskingGateOpen(args)) {
-    if (typeof args.createPiiTransform === "function") {
-      piiStream = piiStream.pipeThrough((args.createPiiTransform as () => TransformStream)());
-    } else if (deps.isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION")) {
-      piiStream = piiStream.pipeThrough(deps.createPiiSseTransform());
+  if (enforceAnon) {
+    piiStream = piiStream.pipeThrough(
+      deps.createCredentialSseTransform({
+        enforceAnon: true,
+        windowSize: 512,
+        maxBufferedBytes: 256 * 1024,
+        maxDeferredBytes: 256 * 1024,
+        clientResponseFormat: args.clientResponseFormat,
+        onFailClosed,
+        failClosedState,
+      })
+    );
+    piiStream = piiStream.pipeThrough(
+      deps.createPiiSseTransform({
+        enforceAnon: true,
+        windowSize: 512,
+        maxBufferedBytes: 256 * 1024,
+        clientResponseFormat: args.clientResponseFormat,
+        onFailClosed,
+        failClosedState,
+      })
+    );
+  } else {
+    if (credentialMaskingOn(args)) {
+      piiStream = piiStream.pipeThrough(deps.createCredentialSseTransform());
+    }
+
+    if (piiMaskingGateOpen(args)) {
+      if (typeof args.createPiiTransform === "function") {
+        piiStream = piiStream.pipeThrough((args.createPiiTransform as () => TransformStream)());
+      } else if (deps.isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION")) {
+        piiStream = piiStream.pipeThrough(deps.createPiiSseTransform());
+      }
     }
   }
 

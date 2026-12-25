@@ -95,6 +95,42 @@ import {
   scheduleCallLogRotation,
 } from "./callLogRotation";
 import { cleanupCallLogArtifactsOverByteBudget } from "./callLogByteBudget";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  getActiveRequestGuardrailPolicy,
+  isAnonPath,
+} from "../guardrails/anonPolicy";
+import { redactCredentials } from "../guardrails/credentialMasker";
+import { sanitizePII } from "../piiSanitizer";
+
+function scrubAnonLogValue(value: unknown, depth = 0): unknown {
+  if (value == null) return value;
+  if (depth > 32) return GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER;
+  if (typeof value === "string") {
+    const credScrubbed = redactCredentials(value).text;
+    return sanitizePII(credScrubbed, false, { force: true, includeOptIn: true }).text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubAnonLogValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = scrubAnonLogValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function safeScrubAnonPayload(value: unknown): unknown {
+  if (value == null) return null;
+  try {
+    return scrubAnonLogValue(value);
+  } catch {
+    return { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER };
+  }
+}
 
 function positiveInteger(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
@@ -634,13 +670,30 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
 
   const responseStatus = Number(entry.status);
   const failedResponse = Number.isFinite(responseStatus) && responseStatus >= 400;
-  const protectedPipelinePayloads = noLogEnabled
+  const anonLogRedaction =
+    getActiveRequestGuardrailPolicy().suppressRawErrorLogs || isAnonPath(entry.path);
+  const anonFailClosedRedaction =
+    anonLogRedaction &&
+    (failedResponse ||
+      (typeof entry.error === "string" && entry.error.includes("guardrail_fail_closed")));
+  const rawProtectedPipelinePayloads = noLogEnabled
     ? null
     : protectPipelinePayloads(
         entry.pipelinePayloads ?? entry.pipeline ?? null,
         failedResponse ? responseStatus : undefined
       );
-  const protectedError = sanitizeErrorForLog(entry.error);
+  const protectedPipelinePayloads = anonFailClosedRedaction
+    ? null
+    : anonLogRedaction
+      ? (safeScrubAnonPayload(rawProtectedPipelinePayloads) as typeof rawProtectedPipelinePayloads)
+      : rawProtectedPipelinePayloads;
+  const protectedError = anonFailClosedRedaction
+    ? GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER
+    : anonLogRedaction && entry.error != null
+      ? (safeScrubAnonPayload(sanitizeErrorForLog(entry.error)) as ReturnType<
+          typeof sanitizeErrorForLog
+        >)
+      : sanitizeErrorForLog(entry.error);
 
   // Bridges the window before this row's own artifact write (queued below,
   // async) lands with detail_state = 'ready': a client that fires its next
@@ -678,14 +731,30 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
     hasCallLogsColumn("retry_delay_ms") &&
     hasCallLogsColumn("reset_at");
 
-  const protectedRequestBody = noLogEnabled
+  const rawProtectedRequestBody = noLogEnabled
     ? null
-    : await protectRequestBodyForLogAsync(entry.requestBody);
-  const protectedResponseBody = noLogEnabled
+    : anonFailClosedRedaction
+      ? entry.requestBody == null
+        ? null
+        : { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER }
+      : await protectRequestBodyForLogAsync(entry.requestBody);
+  const protectedRequestBody =
+    anonLogRedaction && !anonFailClosedRedaction
+      ? safeScrubAnonPayload(rawProtectedRequestBody)
+      : rawProtectedRequestBody;
+  const rawProtectedResponseBody = noLogEnabled
     ? null
-    : failedResponse
-      ? await protectErrorPayloadForLogAsync(entry.responseBody)
-      : await protectPayloadForLogAsync(entry.responseBody);
+    : anonFailClosedRedaction
+      ? entry.responseBody == null
+        ? null
+        : { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER }
+      : failedResponse
+        ? await protectErrorPayloadForLogAsync(entry.responseBody)
+        : await protectPayloadForLogAsync(entry.responseBody);
+  const protectedResponseBody =
+    anonLogRedaction && !anonFailClosedRedaction
+      ? safeScrubAnonPayload(rawProtectedResponseBody)
+      : rawProtectedResponseBody;
 
   const account = await resolveAccountName(connectionId);
   const rawProvider: string = entry.provider || "-";

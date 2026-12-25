@@ -13,6 +13,14 @@ import { errorResponse } from "@omniroute/open-sse/utils/error.ts";
 import { saveCallLog, saveRequestUsage } from "@/lib/usageDb";
 import { cloneLogPayload } from "@/lib/logPayloads";
 import { redactVideoTranscriptFieldsForLog } from "@/lib/guardrails/videoBridgeSnapshotRedaction";
+import { redactCredentialsForLog } from "@/lib/guardrails/logCredentialRedaction";
+import { resolveCredentialPolicy } from "@/lib/guardrails/credentialProtectionScope";
+import { protectCredentialContent } from "@omniroute/open-sse/utils/credentialStructuredScanner.ts";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  getActiveRequestGuardrailPolicy,
+  isAnonPath,
+} from "@/lib/guardrails/anonPolicy";
 import * as log from "../utils/logger";
 
 export interface AdmissionRejectionLogEntry {
@@ -36,12 +44,36 @@ export async function extractAdmissionRejectionReason(response: Response): Promi
   return FALLBACK_REASON;
 }
 
+/**
+ * Redact credentials in an admission-rejection body when the policy is on. A scan failure throws
+ * into the caller's best-effort catch, which drops the row rather than persisting raw content.
+ * Under enforce_anon (suppressRawErrorLogs or `/anon/*` path), never persist raw request bodies at all.
+ */
+export async function protectAdmissionRejectionBody(
+  body: unknown,
+  path?: string | null
+): Promise<unknown> {
+  if (getActiveRequestGuardrailPolicy().suppressRawErrorLogs || isAnonPath(path)) {
+    return body == null ? null : { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER };
+  }
+  const policy = await resolveCredentialPolicy();
+  const prepared = redactVideoTranscriptFieldsForLog(body);
+  if (!policy.enabled) return prepared;
+  const result = await protectCredentialContent(prepared, { signal: null, carrier: "text" });
+  return result.value;
+}
+
 export async function logAdmissionRejection(
   rejection: Response,
   entry: AdmissionRejectionLogEntry
 ): Promise<void> {
   try {
-    const admissionError = await extractAdmissionRejectionReason(rejection);
+    const anonSuppressed =
+      getActiveRequestGuardrailPolicy().suppressRawErrorLogs || isAnonPath(entry.path);
+    const admissionError = anonSuppressed
+      ? GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER
+      : await extractAdmissionRejectionReason(rejection);
+    const protectedBody = await protectAdmissionRejectionBody(entry.requestBody, entry.path);
     await saveCallLog({
       method: "POST",
       path: entry.path,
@@ -51,12 +83,15 @@ export async function logAdmissionRejection(
       provider: "-",
       duration: 0,
       error: admissionError,
-      requestBody: cloneLogPayload(redactVideoTranscriptFieldsForLog(entry.requestBody)) ?? null,
+      requestBody: cloneLogPayload(anonSuppressed ? protectedBody : redactCredentialsForLog(protectedBody)) ?? null,
       apiKeyId: entry.apiKeyId,
       apiKeyName: entry.apiKeyName,
       correlationId: entry.correlationId,
       sessionTag: null,
     });
+  } catch {}
+  // The usage row carries no request body and is independent of the content-log write.
+  try {
     // A rejection that names an API key also counts against that key in usage_history
     // (success:false), as recordRejectedRequestUsage does; the per-key usage report reads this
     // table, so a key whose traffic is all rejected would otherwise show zero requests.

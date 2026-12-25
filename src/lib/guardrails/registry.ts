@@ -11,6 +11,8 @@ import { VisionBridgeGuardrail } from "./visionBridge";
 import { AudioBridgeGuardrail } from "./audioBridge";
 import { VideoBridgeGuardrail } from "./videoBridge";
 import { CredentialMaskerGuardrail } from "./credentialMasker";
+import { isCredentialProtectionFailure } from "@omniroute/open-sse/utils/credentialProtectionTypes.ts";
+import { getCredentialPolicy } from "./credentialProtectionScope";
 import { AgentGuardGuardrail } from "./agentGuard/guardrail";
 import {
   GuardrailFailClosedError,
@@ -61,6 +63,9 @@ function normalizeGuardrailName(name: string) {
     .toLowerCase()
     .replace(/[_\s]+/g, "-");
 }
+
+/** The credential masker's registered name, derived from the guardrail itself so the two cannot drift. */
+const CREDENTIAL_MASKER_NAME = normalizeGuardrailName(new CredentialMaskerGuardrail().name);
 
 function coerceDisabledGuardrails(value: unknown) {
   if (typeof value === "string") {
@@ -167,6 +172,10 @@ export class GuardrailRegistry {
     if (policy.ignoreCallerOptOuts && ANON_MANDATORY_GUARDRAILS.has(normalized)) {
       return false;
     }
+    // Operator-enforced protection: while this request's policy is on, the credential masker
+    // cannot be switched off from a header, body field or API-key attribute. The check sits on
+    // the registry's own skip path so no caller can route around it.
+    if (normalized === CREDENTIAL_MASKER_NAME && getCredentialPolicy()?.enabled) return false;
     const disabled = new Set(
       (context.disabledGuardrails || []).map((entry) => normalizeGuardrailName(entry))
     );
@@ -241,6 +250,9 @@ export class GuardrailRegistry {
           };
         }
       } catch (error) {
+        // The protection failure is a policy decision, not an incidental throw: a fail-open path
+        // would hand the original content to the upstream, so it leaves the hook untouched.
+        if (isCredentialProtectionFailure(error)) throw error;
         if (context.signal?.aborted) {
           throw new Error("Guardrail processing aborted");
         }
@@ -341,6 +353,9 @@ export class GuardrailRegistry {
           };
         }
       } catch (error) {
+        // The protection failure is a policy decision, not an incidental throw: a fail-open path
+        // would hand the original content to the upstream, so it leaves the hook untouched.
+        if (isCredentialProtectionFailure(error)) throw error;
         if (context.signal?.aborted) {
           throw new Error("Guardrail processing aborted");
         }

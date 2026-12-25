@@ -78,6 +78,67 @@ export function getActiveRequestGuardrailPolicy(): Readonly<RequestGuardrailPoli
 
 export const GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER = "[REDACTED: guardrail_fail_closed]";
 
+export const ANON_SSE_LOOKAHEAD_CHARS = 512;
+export const ANON_SSE_MAX_BUFFER_BYTES = 256 * 1024;
+
+export function isAnonPath(rawPath?: string | null): boolean {
+  if (!rawPath || typeof rawPath !== "string") return false;
+  const pathname = extractRawPathname(rawPath).toLowerCase();
+  return (
+    pathname === "/anon" ||
+    pathname.startsWith("/anon/") ||
+    pathname === "/api/anon" ||
+    pathname.startsWith("/api/anon/")
+  );
+}
+
+/**
+ * Exact protocol terminal error frame emitted when an `/anon/v1/*` streaming
+ * guardrail throws or exceeds its 256 KiB buffer ceiling after HTTP 200 headers.
+ * Never emits `finish_reason: "stop"` or `data: [DONE]`.
+ */
+export function buildGuardrailFailClosedSseFrame(format?: string | null): string {
+  const safeMessage = "Privacy guardrail unavailable; stream terminated fail-closed";
+  const normalized = (format || "").toLowerCase();
+  if (normalized === "openai-responses" || normalized === "responses") {
+    return (
+      `event: response.failed\n` +
+      `data: ${JSON.stringify({
+        type: "response.failed",
+        response: {
+          status: "failed",
+          error: {
+            code: "guardrail_fail_closed",
+            message: safeMessage,
+          },
+        },
+      })}\n\n`
+    );
+  }
+  if (normalized === "claude" || normalized === "anthropic") {
+    return (
+      `event: error\n` +
+      `data: ${JSON.stringify({
+        type: "error",
+        error: {
+          type: "api_error",
+          code: "guardrail_fail_closed",
+          message: safeMessage,
+        },
+      })}\n\n`
+    );
+  }
+  return (
+    `data: ${JSON.stringify({
+      error: {
+        code: "guardrail_fail_closed",
+        type: "server_error",
+        message: safeMessage,
+      },
+    })}\n\n`
+  );
+}
+
 export class GuardrailFailClosedError extends Error {
   readonly code = "guardrail_fail_closed";
   readonly status = 503;

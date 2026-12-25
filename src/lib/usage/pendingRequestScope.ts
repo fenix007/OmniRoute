@@ -1,4 +1,8 @@
 import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  getActiveRequestGuardrailPolicy,
+} from "../guardrails/anonPolicy";
+import {
   finalizePendingRequest,
   finalizePendingRequestById,
   updatePendingRequest,
@@ -42,6 +46,9 @@ export function initialPendingBody(
   sensitive: boolean,
   upstreamOnly = false
 ): unknown {
+  if (getActiveRequestGuardrailPolicy().suppressRawErrorLogs) {
+    return { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER };
+  }
   if (upstreamOnly) return upstreamOnlyPendingPayload();
   const initial =
     body && typeof body === "object" && !Array.isArray(body)
@@ -60,6 +67,24 @@ function protectPendingMetadata(
   scope: PendingRequestScope,
   metadata: PendingRequestMetadata
 ): PendingRequestMetadata {
+  if (getActiveRequestGuardrailPolicy().suppressRawErrorLogs) {
+    const protectedMetadata = { ...metadata };
+    for (const key of PENDING_PAYLOAD_KEYS) {
+      if (metadata[key] !== undefined) {
+        protectedMetadata[key] = { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER };
+      }
+    }
+    if (metadata.error !== undefined) {
+      protectedMetadata.error = GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER;
+    }
+    if (metadata.errorCode !== undefined) {
+      protectedMetadata.errorCode = GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER;
+    }
+    if (metadata.sessionTag !== undefined) {
+      protectedMetadata.sessionTag = GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER;
+    }
+    return protectedMetadata;
+  }
   if (!scope.videoTranscriptSensitive) {
     if (!scope.upstreamOnly) return metadata;
     // The request carries text for the upstream only, and a reply can quote it back.

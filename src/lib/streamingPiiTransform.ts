@@ -10,6 +10,11 @@ import {
 } from "./sseTextTransform";
 import { sanitizePII, getPiiResponseMode } from "./piiSanitizer";
 import {
+  ANON_SSE_LOOKAHEAD_CHARS,
+  ANON_SSE_MAX_BUFFER_BYTES,
+  getActiveRequestGuardrailPolicy,
+} from "./guardrails/anonPolicy";
+import {
   bufferField,
   ensureResponsesTextDeltaIds,
   flushOpenAiTextBuffers,
@@ -95,6 +100,23 @@ function populateGenericRemaining(
 export interface PiiTransformOptions {
   windowSize?: number;
   maxBufferedDetailLanes?: number;
+  /** Force PII sanitization regardless of global flags / warn-off modes (e.g. enforce_anon). */
+  enforceAnon?: boolean;
+  /** Hard UTF-8 byte cap across all buffered lanes before ReadableStream.enqueue() (default 256 KiB in enforce_anon). */
+  maxBufferedBytes?: number;
+  /** Client SSE protocol format used to render exact fail-closed terminal error frames. */
+  clientResponseFormat?: string | null;
+  /** Invoked to abort upstream when the transform fails closed after HTTP 200 headers. */
+  onFailClosed?: (err: unknown) => void;
+  /** Shared per-pipeline tripwire preventing duplicate terminal frames or stale tail flushes. */
+  failClosedState?: { tripped: boolean };
+  /** Optional sanitizer injection hook for deterministic fault-injection unit tests. */
+  sanitizeFn?: typeof sanitizePII;
+}
+
+/** Single seam exposing whether the active request enforces `/anon/v1/*` streaming sanitization. */
+export function isAnonResponseSanitizationForced(): boolean {
+  return getActiveRequestGuardrailPolicy().forceResponseSanitization;
 }
 
 const MAX_PII_DETAIL_LANES = 128;
@@ -121,8 +143,37 @@ function createDetailBudget(limit: number) {
 
 /** Sanitize streamed PII while preserving independent tails for each block or choice. */
 export function createPiiSseTransform(options?: PiiTransformOptions): TransformStream {
+  const enforceAnon = options?.enforceAnon ?? getActiveRequestGuardrailPolicy().forceResponseSanitization;
+  const maxBufferedBytes =
+    options?.maxBufferedBytes ?? (enforceAnon ? ANON_SSE_MAX_BUFFER_BYTES : undefined);
+  const runSanitizePii = options?.sanitizeFn ?? sanitizePII;
+  const sanitizeOpts = enforceAnon
+    ? ({ recordStats: true, force: true, includeOptIn: true } as const)
+    : RECORD_STATS;
   const choiceBuffers = new Map<string, TextBuffers>();
   const budget = createDetailBudget(options?.maxBufferedDetailLanes ?? MAX_PII_DETAIL_LANES);
+  let totalBufferedBytes = 0;
+
+  const updateBufferedBytes = (before: string, after: string) => {
+    if (maxBufferedBytes === undefined) return;
+    totalBufferedBytes += Buffer.byteLength(after, "utf8") - Buffer.byteLength(before, "utf8");
+    if (totalBufferedBytes > maxBufferedBytes) {
+      throw new Error("[PII] Stream buffer limit exceeded (256 KiB)");
+    }
+  };
+
+  const clearAllChoiceBuffers = () => {
+    for (const buffers of choiceBuffers.values()) {
+      buffers.content = "";
+      buffers.reasoning = "";
+      buffers.reasoning_content = "";
+      buffers.toolArgs = "";
+      buffers.partialJson = "";
+    }
+    choiceBuffers.clear();
+    totalBufferedBytes = 0;
+    budget.clearText();
+  };
 
   const getBuffers = (index: string | number): TextBuffers => {
     const key = String(index);
@@ -141,9 +192,10 @@ export function createPiiSseTransform(options?: PiiTransformOptions): TransformS
     return buf;
   };
 
+  const minWindow = enforceAnon ? ANON_SSE_LOOKAHEAD_CHARS : 200;
   let windowSize = Math.max(
-    200,
-    options?.windowSize ?? (parseInt(process.env.PII_WINDOW_SIZE || "", 10) || 200)
+    minWindow,
+    options?.windowSize ?? (parseInt(process.env.PII_WINDOW_SIZE || "", 10) || minWindow)
   );
   if (options?.windowSize !== undefined && process.env.PII_TEST_BYPASS_MIN_WINDOW === "true") {
     windowSize = options.windowSize;
@@ -160,25 +212,37 @@ export function createPiiSseTransform(options?: PiiTransformOptions): TransformS
   ): string => {
     const field = bufferField(category, fieldName);
     if (field === "toolArgs" || field === "partialJson") {
-      return text;
+      return enforceAnon ? runSanitizePii(text, false, sanitizeOpts).text : text;
     }
-    // warn/off never mutate the payload: detect-only, emit the original bytes immediately
-    // (no sliding-window buffering/re-chunking) so the stream stays byte-identical (#15507).
-    const mode = getPiiResponseMode();
-    if (mode === "warn" || mode === "off") {
-      if (mode === "warn") sanitizePII(text);
-      return text;
+    // warn/off never mutate the payload on standard /v1/*: detect-only, emit the original bytes
+    // immediately (no sliding-window buffering/re-chunking) so the stream stays byte-identical (#15507).
+    // Under enforce_anon, global warn/off modes are ignored and redaction is mandatory.
+    if (!enforceAnon) {
+      const mode = getPiiResponseMode();
+      if (mode === "warn" || mode === "off") {
+        if (mode === "warn") runSanitizePii(text);
+        return text;
+      }
     }
     if (isSnapshot) {
-      return sanitizePII(text, false, RECORD_STATS).text;
+      return runSanitizePii(text, false, sanitizeOpts).text;
     }
     const buffers = getBuffers(index);
-    const previousLength = buffers[field].length;
-    buffers[field] += text;
-    const { text: sanitized, endMatchIndex } = sanitizePII(
+    const previousText = buffers[field];
+    const previousLength = previousText.length;
+    const combined = previousText + text;
+    if (
+      maxBufferedBytes !== undefined &&
+      totalBufferedBytes - Buffer.byteLength(previousText, "utf8") + Buffer.byteLength(combined, "utf8") >
+        maxBufferedBytes
+    ) {
+      throw new Error("[PII] Stream buffer limit exceeded (256 KiB)");
+    }
+    buffers[field] = combined;
+    const { text: sanitized, endMatchIndex } = runSanitizePii(
       buffers[field],
       !isStopSignal,
-      RECORD_STATS
+      sanitizeOpts
     );
     let emitLength = isStopSignal ? sanitized.length : Math.max(0, sanitized.length - W);
 
@@ -197,7 +261,9 @@ export function createPiiSseTransform(options?: PiiTransformOptions): TransformS
     }
 
     const toEmit = sanitized.slice(0, emitLength);
-    buffers[field] = sanitized.slice(emitLength);
+    const nextHeld = sanitized.slice(emitLength);
+    buffers[field] = nextHeld;
+    updateBufferedBytes(previousText, nextHeld);
     if (isDetailLane(String(index))) budget.account(previousLength, buffers[field].length);
     return toEmit;
   };
@@ -210,7 +276,9 @@ export function createPiiSseTransform(options?: PiiTransformOptions): TransformS
       for (const key of Object.keys(buffers)) {
         const field = key as BufferedField;
         if (buffers[field]) {
-          buffers[field] = sanitizePII(buffers[field], false, RECORD_STATS).text;
+          const prev = buffers[field];
+          buffers[field] = runSanitizePii(prev, false, sanitizeOpts).text;
+          updateBufferedBytes(prev, buffers[field]);
         }
       }
     }
@@ -372,7 +440,23 @@ export function createPiiSseTransform(options?: PiiTransformOptions): TransformS
     return finalJson;
   };
 
-  return createSseTextTransform(processor, onFlush);
+  return createSseTextTransform(
+    processor,
+    onFlush,
+    undefined,
+    enforceAnon
+      ? {
+          processToolArgs: true,
+          maxBufferBytes: maxBufferedBytes,
+          failClosed: {
+            format: options?.clientResponseFormat,
+            onFailClosed: options?.onFailClosed,
+            clearBuffers: clearAllChoiceBuffers,
+            state: options?.failClosedState,
+          },
+        }
+      : undefined
+  );
 }
 
 /**
@@ -408,6 +492,9 @@ export async function resolvePiiGate(args: {
   body?: unknown;
   headers?: unknown;
 }): Promise<PiiGate> {
+  if (getActiveRequestGuardrailPolicy().ignoreCallerOptOuts) {
+    return { piiDisabledGuardrails: [] };
+  }
   let disabled: string[] = [];
   try {
     if (args.resolveDisabledGuardrails) {

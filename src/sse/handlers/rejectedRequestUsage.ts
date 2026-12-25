@@ -19,6 +19,12 @@
  */
 import { saveCallLog, saveRequestUsage } from "@/lib/usageDb";
 import { redactVideoTranscriptFieldsForLog } from "@/lib/guardrails/videoBridgeSnapshotRedaction";
+import { redactCredentialsForLog } from "@/lib/guardrails/logCredentialRedaction";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  getActiveRequestGuardrailPolicy,
+  isAnonPath,
+} from "@/lib/guardrails/anonPolicy";
 
 export interface RejectedRequestUsageInput {
   status: number;
@@ -69,6 +75,8 @@ export async function recordRejectedRequestUsage(input: RejectedRequestUsageInpu
 
   const now = Date.now();
   const duration = typeof startTime === "number" ? now - startTime : 0;
+  const anonSuppressed =
+    getActiveRequestGuardrailPolicy().suppressRawErrorLogs || isAnonPath(endpoint);
 
   // 1. call_logs — preserves /dashboard/logs visibility (unchanged behavior).
   await saveCallLog({
@@ -82,13 +90,18 @@ export async function recordRejectedRequestUsage(input: RejectedRequestUsageInpu
     connectionId,
     duration,
     tokens: {},
-    error: error || null,
+    error: anonSuppressed ? GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER : error || null,
     // #12150 P2 item 7: this request was rejected BEFORE the guardrail chain ran
     // (circuit-breaker-open / combo-exhausted), so the video-bridge guardrail
     // never redacted the transcript. Redact defensively here — a no-op clone for
     // any non-video body, structured field substitution (never bypassable by cue
     // content) for a video one. See videoBridgeSnapshotRedaction.ts.
-    requestBody: requestBody == null ? requestBody : redactVideoTranscriptFieldsForLog(requestBody),
+    requestBody:
+      requestBody == null
+        ? requestBody
+        : anonSuppressed
+          ? { _redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER }
+          : redactVideoTranscriptFieldsForLog(redactCredentialsForLog(requestBody)),
     comboName,
     comboStepId,
     comboExecutionKey,

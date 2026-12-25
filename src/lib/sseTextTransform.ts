@@ -5,6 +5,10 @@ import { IN_PLACE_METADATA_KEYS, shouldSkipSseMetering } from "./sseMetadataKeys
 import { createMetadataHold, type MetadataHold, type MetadataWindow } from "./sseMetadataHold";
 import { escapePathSegment, type FieldCategory } from "./sseTextFields";
 import { createToolCallOrder } from "./sseToolCallOrder";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  buildGuardrailFailClosedSseFrame,
+} from "./guardrails/anonPolicy";
 
 export { escapePathSegment };
 export type { FieldCategory };
@@ -655,9 +659,25 @@ export function createSseTextTransform(
      * choice moves to the next index and drop empty argument deltas. Needs processToolArgs.
      */
     contiguousToolCalls?: boolean;
+    /** Hard byte cap on unterminated raw SSE line buffering before enqueue (e.g. 256 KiB). */
+    maxBufferBytes?: number;
+    /**
+     * Fail-closed SSE policy for `/anon/v1/*`: on any sanitizer exception or buffer overflow
+     * after HTTP 200 headers, discard all buffered raw bytes, abort upstream, emit the exact
+     * protocol terminal error frame once (without `[DONE]` or `finish_reason: "stop"`), and
+     * terminate the stream cleanly without logging raw chunks.
+     */
+    failClosed?: {
+      format?: string | null;
+      onFailClosed?: (err: unknown) => void;
+      clearBuffers?: () => void;
+      state?: { tripped: boolean };
+    };
   }
 ): TransformStream {
   const deferChatFinish = opts?.deferChatFinishDrain === true;
+  const maxBufferBytes = opts?.maxBufferBytes;
+  const failClosed = opts?.failClosed;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8");
   let lineBuffer = "";
@@ -1052,7 +1072,7 @@ export function createSseTextTransform(
             if (trimmedSegment.startsWith("{") || trimmedSegment.startsWith("[")) {
               console.warn(
                 "[SSE-TRANSFORM] Dropping malformed JSON chunk to prevent syntax injection:",
-                trimmedSegment.slice(0, 100)
+                failClosed ? GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER : trimmedSegment.slice(0, 100)
               );
               pendingEventLine = "";
             } else {
@@ -1095,11 +1115,65 @@ export function createSseTextTransform(
     }
   };
 
+  const handleFailClosed = (
+    err: unknown,
+    controller: TransformStreamDefaultController
+  ): boolean => {
+    if (!failClosed) return false;
+    lineBuffer = "";
+    pendingEventLine = "";
+    currentEventLine = "";
+    errored = true;
+    flushed = true;
+    hold?.clear();
+    try {
+      failClosed.clearBuffers?.();
+    } catch {}
+    console.error(
+      "[SSE-TRANSFORM] Stream guardrail failed closed:",
+      GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER
+    );
+    try {
+      failClosed.onFailClosed?.(err);
+    } catch {}
+    if (!failClosed.state?.tripped) {
+      if (failClosed.state) failClosed.state.tripped = true;
+      controller.enqueue(encoder.encode(buildGuardrailFailClosedSseFrame(failClosed.format)));
+    }
+    controller.terminate();
+    return true;
+  };
+
   return transformStreamWithCancel<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
+      if (errored) return;
+      if (failClosed?.state?.tripped) {
+        // An upstream guardrail stage already failed closed and emitted the terminal error frame.
+        // Discard any buffered raw tails so nothing leaks after the terminal frame, and forward
+        // only the sanitized terminal error frame itself.
+        lineBuffer = "";
+        pendingEventLine = "";
+        flushed = true;
+        hold?.clear();
+        try {
+          failClosed.clearBuffers?.();
+        } catch {}
+        const decoded = decoder.decode(chunk, { stream: false });
+        if (decoded.includes("guardrail_fail_closed")) {
+          controller.enqueue(encoder.encode(decoded));
+        }
+        return;
+      }
       try {
         const chunkStr = decoder.decode(chunk, { stream: true });
         lineBuffer += chunkStr;
+        if (
+          typeof maxBufferBytes === "number" &&
+          maxBufferBytes > 0 &&
+          Buffer.byteLength(lineBuffer, "utf8") > maxBufferBytes
+        ) {
+          throw new Error("[PII] SSE stream line buffer limit exceeded");
+        }
         const lines = lineBuffer.split(/\r?\n/);
         lineBuffer = lines.pop() || "";
 
@@ -1107,6 +1181,7 @@ export function createSseTextTransform(
           handleLine(line, controller);
         }
       } catch (err: any) {
+        if (handleFailClosed(err, controller)) return;
         // chunk is typed Uint8Array, so the [unavailable] fallback only fires if a
         // caller violates that contract at runtime. Keep the guard so a bad caller
         // logs a label instead of throwing inside the error path.
@@ -1123,9 +1198,24 @@ export function createSseTextTransform(
       }
     },
     flush(controller) {
-      if (errored) return;
+      if (errored || failClosed?.state?.tripped) {
+        lineBuffer = "";
+        pendingEventLine = "";
+        hold?.clear();
+        try {
+          failClosed?.clearBuffers?.();
+        } catch {}
+        return;
+      }
       try {
         const remaining = decoder.decode() + lineBuffer;
+        if (
+          typeof maxBufferBytes === "number" &&
+          maxBufferBytes > 0 &&
+          Buffer.byteLength(remaining, "utf8") > maxBufferBytes
+        ) {
+          throw new Error("[PII] SSE stream line buffer limit exceeded");
+        }
         if (remaining) {
           handleLine(remaining, controller);
         }
@@ -1145,6 +1235,7 @@ export function createSseTextTransform(
         // End of stream without a terminal event: still hand every held tail back in place.
         releaseHeld(controller);
       } catch (err) {
+        if (handleFailClosed(err, controller)) return;
         console.error("[SSE-TRANSFORM] Error in flush:", err);
         hold?.clear();
         controller.error(err);

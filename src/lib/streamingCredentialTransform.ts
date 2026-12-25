@@ -1,3 +1,4 @@
+import { getCredentialPolicy } from "./guardrails/credentialProtectionScope";
 import {
   createSseTextTransform,
   classifyField,
@@ -35,6 +36,10 @@ import {
   type ValuePrefixes,
 } from "./credentialSpans";
 import { redactCredentials } from "./guardrails/credentialMasker";
+import {
+  ANON_SSE_MAX_BUFFER_BYTES,
+  getActiveRequestGuardrailPolicy,
+} from "./guardrails/anonPolicy";
 
 export interface CredentialTransformOptions {
   windowSize?: number;
@@ -42,6 +47,16 @@ export interface CredentialTransformOptions {
   maxBufferedBytes?: number;
   /** Ceiling on the frames waiting behind an unresolved metadata tail (fail closed). */
   maxDeferredBytes?: number;
+  /** Force fail-closed `/anon/v1/*` mode (512c / 256 KiB cap + protocol terminal error frame). */
+  enforceAnon?: boolean;
+  /** Client SSE protocol format used to render exact fail-closed terminal error frames. */
+  clientResponseFormat?: string | null;
+  /** Invoked to abort upstream when the transform fails closed after HTTP 200 headers. */
+  onFailClosed?: (err: unknown) => void;
+  /** Shared per-pipeline tripwire preventing duplicate terminal frames or stale tail flushes. */
+  failClosedState?: { tripped: boolean };
+  /** Optional redaction injection hook for deterministic fault-injection unit tests. */
+  redactFn?: (value: string) => string;
 }
 
 export interface CredentialGate {
@@ -89,6 +104,14 @@ function resolveMaxDeferredBytes(options?: CredentialTransformOptions): number {
  * in the disabled list.
  */
 export function isCredentialTransformEnabled(gate: CredentialGate): boolean {
+  if (getActiveRequestGuardrailPolicy().forceResponseSanitization) return true;
+  // Inside a request the scope is the only reader: it already resolved the env/settings
+  // precedence, so a mid-request settings fault cannot flip this lane in the privacy-wrong
+  // direction. Outside a scope fall back to the historical gate. Downstream, masking also
+  // disables the semantic-cache write and the Gemini replay key, which is the trade the operator
+  // accepted by enabling the policy.
+  const scoped = getCredentialPolicy();
+  if (scoped) return scoped.enabled;
   return (
     gate.credentialRedactionEnabled === true &&
     !gate.credentialDisabledGuardrails.includes("credential-masker")
@@ -111,6 +134,9 @@ export async function resolveCredentialGate(args: {
   body?: unknown;
   headers?: HeadersLike;
 }): Promise<CredentialGate> {
+  if (getActiveRequestGuardrailPolicy().forceResponseSanitization) {
+    return { credentialRedactionEnabled: true, credentialDisabledGuardrails: [] };
+  }
   let enabled = false;
   try {
     const reader = args.getSettings ?? (await import("./db/settings")).getSettings;
@@ -619,6 +645,7 @@ type DrainState = {
   windowSize: number;
   maxBufferedBytes: number;
   bufferedBytes: () => number;
+  redact: (value: string) => string;
   replace: (buffers: TextBuffers, field: BufferedField, rest: string) => void;
   append: (buffers: TextBuffers, field: BufferedField, ownText: string) => void;
 };
@@ -673,14 +700,14 @@ function drainOverflow(state: DrainState, buffers: TextBuffers, field: BufferedF
   const desired = Math.max(0, raw.length - Math.min(state.windowSize, state.maxBufferedBytes));
   const unclosed = findUnclosedBeginIndex(raw) ?? raw.length;
   const cut = backOffSurrogate(raw, Math.min(credentialSafeCut(raw, desired), unclosed));
-  const head = redactOutsideDataUrls(raw.slice(0, cut));
+  const head = state.redact(raw.slice(0, cut));
   const rest = raw.slice(cut);
   const otherBytes = state.bufferedBytes() - raw.length;
   if (otherBytes + rest.length <= state.maxBufferedBytes) {
     state.replace(buffers, field, rest);
     return head;
   }
-  const drained = state.overflow.drain(buffers, field, rest, redactOutsideDataUrls);
+  const drained = state.overflow.drain(buffers, field, rest, state.redact);
   state.replace(buffers, field, drained.remaining);
   return head + drained.emitted;
 }
@@ -697,7 +724,7 @@ function drainWindow(
     // tail held back from that chunk would reach the client out of order. Drain
     // it whole here; key headers are stamped as in onFlush.
     state.replace(buffers, field, "");
-    return markUnclosedBeginHead(redactOutsideDataUrls(raw));
+    return markUnclosedBeginHead(state.redact(raw));
   }
   let emitLength = credentialSafeCut(raw, Math.max(0, raw.length - state.windowSize));
   const partial = findCredentialPartialTailIndex(raw);
@@ -708,7 +735,7 @@ function drainWindow(
   if (unclosedBegin !== undefined && emitLength > unclosedBegin) emitLength = unclosedBegin;
   emitLength = backOffSurrogate(raw, emitLength);
   state.replace(buffers, field, raw.slice(emitLength));
-  return redactOutsideDataUrls(raw.slice(0, emitLength));
+  return state.redact(raw.slice(0, emitLength));
 }
 
 function appendAndDrain(
@@ -899,21 +926,52 @@ function createMetadataWindow(
 export function createCredentialSseTransform(
   options?: CredentialTransformOptions
 ): TransformStream {
+  const enforceAnon =
+    options?.enforceAnon ?? getActiveRequestGuardrailPolicy().forceResponseSanitization;
   const windowSize = resolveWindowSize(options);
   const maxBufferedChoices = resolveMaxChoices(options);
-  const maxBufferedBytes = resolveMaxBytes(options);
+  const maxBufferedBytes =
+    options?.maxBufferedBytes !== undefined
+      ? resolveMaxBytes(options)
+      : enforceAnon
+        ? ANON_SSE_MAX_BUFFER_BYTES
+        : DEFAULT_MAX_BUFFERED_BYTES;
+  const maxDeferredBytes =
+    options?.maxDeferredBytes !== undefined
+      ? resolveMaxDeferredBytes(options)
+      : enforceAnon
+        ? ANON_SSE_MAX_BUFFER_BYTES
+        : DEFAULT_MAX_DEFERRED_BYTES;
+  const redactText = options?.redactFn ?? redactOutsideDataUrls;
   let bufferedBytes = 0;
 
   const track = (before: string, after: string) => {
-    bufferedBytes += after.length - before.length;
+    bufferedBytes += enforceAnon
+      ? Buffer.byteLength(after, "utf8") - Buffer.byteLength(before, "utf8")
+      : after.length - before.length;
   };
   const store = createChoiceBufferStore(maxBufferedChoices);
   const metadataStore = createMetadataBufferStore(MAX_HELD_METADATA_PATHS);
+  const clearAllBuffers = () => {
+    for (const [, buffers] of store.takeAll()) {
+      buffers.content = "";
+      buffers.reasoning = "";
+      buffers.reasoning_content = "";
+      buffers.toolArgs = "";
+      buffers.partialJson = "";
+    }
+    store.buffers.clear();
+    for (const [key] of metadataStore.takeAll()) {
+      metadataStore.set(key, "");
+    }
+    bufferedBytes = 0;
+  };
   const state: DrainState = {
     overflow: new CredentialOverflow(),
     windowSize,
     maxBufferedBytes,
     bufferedBytes: () => bufferedBytes,
+    redact: redactText,
     replace: (buffers, field, rest) => {
       track(buffers[field], rest);
       buffers[field] = rest;
@@ -937,7 +995,7 @@ export function createCredentialSseTransform(
     for (const [index, buffers] of store.takeAll()) {
       if (last?.type === "content_block_stop" && index !== closingKey) continue;
       for (const key of Object.keys(buffers) as BufferedField[]) {
-        if (buffers[key]) buffers[key] = markUnclosedBeginHead(redactOutsideDataUrls(buffers[key]));
+        if (buffers[key]) buffers[key] = markUnclosedBeginHead(redactText(buffers[key]));
       }
     }
     const flushed = !hasRemainingBuffers(store)
@@ -960,7 +1018,7 @@ export function createCredentialSseTransform(
     fieldName?: string
   ): string => {
     const field = bufferField(category, fieldName);
-    if (isSnapshot) return redactOutsideDataUrls(text);
+    if (isSnapshot) return redactText(text);
     return appendAndDrain(state, store, field, index, text, isStopSignal);
   };
 
@@ -978,6 +1036,17 @@ export function createCredentialSseTransform(
     // WeakMap-backed overflow continuation state without recycling identities.
     releaseResponsesLane: (index) => store.buffers.delete(index),
     metadataWindow,
-    maxDeferredBytes: resolveMaxDeferredBytes(options),
+    maxDeferredBytes,
+    ...(enforceAnon
+      ? {
+          maxBufferBytes: maxBufferedBytes,
+          failClosed: {
+            format: options?.clientResponseFormat,
+            onFailClosed: options?.onFailClosed,
+            clearBuffers: clearAllBuffers,
+            state: options?.failClosedState,
+          },
+        }
+      : {}),
   });
 }
