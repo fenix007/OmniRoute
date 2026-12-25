@@ -130,9 +130,14 @@ import {
 } from "@/lib/providerModels/modelDiscovery";
 import { selectModelsForImport } from "@/shared/utils/freeModels";
 import { buildProviderModelsUrl, getDiscoveryClientVersionOptions } from "./discoveryClientVersion";
-import { shouldKeepStoredCodexCatalog } from "./codexDegradedGuard";
+import { selectRetainedCodexModels, shouldKeepStoredCodexCatalog } from "./codexDegradedGuard";
 import { getAdobeModels } from "./adobeFireflyDiscovery";
-import { getSyncedAvailableModels, getCustomModels, getModelIsHidden } from "@/lib/db/models";
+import {
+  getSyncedAvailableModels,
+  getCustomModels,
+  getModelIsHidden,
+  removeSyncedAvailableModelsForConnection,
+} from "@/lib/db/models";
 import { isConnectionUnavailableToAuxiliaryActivity } from "@/lib/exclusiveLeaseIsolation";
 import { AUTHZ_HEADER_PEER_LOCALITY } from "@/server/authz/headers";
 import { isModelSyncLocalSpawnDenied } from "@/shared/services/modelSyncScheduler";
@@ -2411,26 +2416,25 @@ export async function GET(
       const currentCache = staleAstra
         ? cachedDiscoveryModels.filter((model) => !isAstraSlug(model.id))
         : cachedDiscoveryModels;
-      const persistFilteredCacheIfNeeded = async (models: readonly { id: string }[]) => {
-        // A cached read must not drop version-gated rows or renew stale Astra evidence.
-        if (
-          staleAstra ||
-          shouldKeepStoredCodexCatalog(getCodexClientVersionSource(), models, cachedDiscoveryModels)
-        )
-          return;
-        if (
-          cachedDiscoveryModels.length === models.length &&
-          cachedDiscoveryModels.every((model, index) => model.id === models[index]?.id)
-        )
-          return;
+      // Only the retired ids leave, from the rows stored now: discovery waits for the upstream, and
+      // a refresh that stored a newer catalog in that time must keep it. Never renews synced_models_at.
+      const dropRetiredStoredModels = async (catalog: ReturnType<typeof reconcileCodexCatalog>) => {
+        if (staleAstra) return;
+        const retained = new Set(
+          selectRetainedCodexModels(currentCache, catalog).map((model) => model.id)
+        );
+        const retiredIds = currentCache
+          .map((model) => model.id)
+          .filter((id) => !retained.has(id));
+        if (retiredIds.length === 0) return;
         await runWithCodexConnectionFence(codexFence, () =>
-          persistDiscoveredModels(provider, connectionId, models)
+          removeSyncedAvailableModelsForConnection(provider, connectionId, retiredIds)
         );
       };
 
       if (!refresh && cachedDiscoveryModels.length > 0) {
         const catalog = reconcileCodexCatalog(currentCache);
-        await persistFilteredCacheIfNeeded(catalog.activeModels);
+        await dropRetiredStoredModels(catalog);
         return buildResponse({
           provider,
           connectionId,
@@ -2520,11 +2524,14 @@ export async function GET(
             : !offered && githubCatalogModels.some((model) => model.id === GPT_6_3_ASTRA)
               ? "rollout-unconfirmed"
               : undefined);
-        if (
-          !keepStored ||
-          liveCatalog.activeModels.some((model) => isAstraSlug(model.id)) ||
-          cachedAstra
-        ) {
+        if (keepStored) {
+          await dropRetiredStoredModels(catalog);
+          if (liveCatalog.activeModels.some((model) => isAstraSlug(model.id)) || cachedAstra) {
+            await runWithCodexConnectionFence(codexFence, () =>
+              persistDiscoveredModels(provider, connectionId, preserved)
+            );
+          }
+        } else {
           await runWithCodexConnectionFence(codexFence, () =>
             persistDiscoveredModels(provider, connectionId, preserved)
           );
@@ -2548,6 +2555,8 @@ export async function GET(
               .join(" ") || undefined,
           discovery: {
             mode: codexDiscoveryMode,
+            // Model-sync must not import this answer: `models` omits the version-gated stored rows.
+            ...(keepStored ? { storedCatalogKept: true } : {}),
             ...(retired.length ? { retired } : {}),
             ...(reason ? { astra: { reason } } : {}),
             clientVersion: {
@@ -2607,7 +2616,7 @@ export async function GET(
 
       if (fallbackSource === "cache") {
         const catalog = reconcileCodexCatalog(currentCache, "live", fallbackWarning);
-        await persistFilteredCacheIfNeeded(catalog.activeModels);
+        await dropRetiredStoredModels(catalog);
         return buildResponse({
           provider,
           connectionId,

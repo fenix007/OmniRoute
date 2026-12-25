@@ -693,18 +693,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       );
     }
 
-    const allFetchedModels = Array.isArray(modelsData.models)
-      ? modelsData.models
-          .map((model) => {
-            const record = asRecord(model);
-            const id =
-              toNonEmptyString(record.id) ||
-              toNonEmptyString(record.name) ||
-              toNonEmptyString(record.model);
-            return { ...record, id };
-          })
-          .filter((model): model is JsonRecord & { id: string } => typeof model.id === "string")
-      : [];
+    // The models route kept the stored catalog over a short live list. Its `models` omits the
+    // version-gated rows, so importing them would delete what the route just kept.
+    const keptSyncedModels =
+      asRecord(modelsData.discovery).storedCatalogKept === true
+        ? await getSyncedAvailableModelsForConnection(logProvider, id)
+        : undefined;
+    const allFetchedModels =
+      keptSyncedModels ??
+      (Array.isArray(modelsData.models)
+        ? modelsData.models
+            .map((model) => {
+              const record = asRecord(model);
+              const id =
+                toNonEmptyString(record.id) ||
+                toNonEmptyString(record.name) ||
+                toNonEmptyString(record.model);
+              return { ...record, id };
+            })
+            .filter((model): model is JsonRecord & { id: string } => typeof model.id === "string")
+        : []);
     const importFreeOnly = Boolean(
       (connection.providerSpecificData as Record<string, unknown> | undefined)?.importFreeModelsOnly
     );
@@ -729,6 +737,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         fetchedModels,
         mode,
         previousSyncedAvailableModels: previousSyncedAvailableModelsForConnection,
+        keptSyncedModels,
         baseUrl: asRecord(connection.providerSpecificData).baseUrl,
       })
     );
@@ -914,6 +923,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       source: modelSource,
       ...(modelsData.intentional === true ? { intentional: true } : {}),
       ...(modelWarning ? { warning: modelWarning } : {}),
+      // Not a refresh: discovery kept the stored catalog (see the models route).
+      ...(keptSyncedModels ? { storedCatalogKept: true } : {}),
       addedModelIds,
       prefixOnlyModelIds: selectPrefixOnlyModelIds(logProvider, addedModelIds),
       removedModelIds: modelIdsMissingFrom(catalogAfter, catalogBefore),
