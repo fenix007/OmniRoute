@@ -55,6 +55,12 @@ import {
 } from "@omniroute/open-sse/services/autoCombo/builtinCatalog";
 import { getAdvertisedAutoIds, materializeAdvertisedAutoCombo } from "./autoCatalogIds";
 import {
+  filterModelsByCatalogAllowlist,
+  getCatalogAllowlistCacheSignature,
+  isAutoCombosCatalogDisabled,
+  parseModelsCatalogAllowlist,
+} from "./catalogAllowlist";
+import {
   getSyncedAvailableModelsByConnection,
   SYNCED_AVAILABLE_MODELS_MALFORMED,
   type SyncedAvailableModel,
@@ -533,8 +539,12 @@ async function prepareCatalogBuild(
   // hideAutoCombos — which only unadvertises ids that still route when sent
   // explicitly — a disabled router rejects every auto/* id with a 400, so
   // listing them offers the client a choice that cannot succeed.
+  const catalogAllowlist = parseModelsCatalogAllowlist();
   const hideAuto =
-    settings.hideAutoCombos === true || settings.autoRoutingEnabled === false || leanCatalog;
+    settings.hideAutoCombos === true ||
+    settings.autoRoutingEnabled === false ||
+    leanCatalog ||
+    isAutoCombosCatalogDisabled(catalogAllowlist);
   const shouldHidePaid = (
     providerKey: string,
     modelId: string,
@@ -2598,6 +2608,7 @@ function getSharedCatalogBase(
     revealHidden,
     visibility.leanCatalog,
     isSystemOneGeminiBackendEnabled(),
+    getCatalogAllowlistCacheSignature(),
   ]);
   const cached = catalogBaseCache.get(cacheKey);
   if (cached) {
@@ -2687,18 +2698,23 @@ async function buildQuotaCatalogListing(
 }
 
 function selectCatalogModels(
-  { models, autoRowCount, modelsWithoutShadowing }: CatalogBase,
+  { models, autoRowCount, modelsWithoutShadowing, aliasToProviderId }: CatalogBase,
   earlyKeyMeta: ApiKeyMetadata | null,
   combosOnly: boolean | undefined
 ) {
   // Request-local array; the post-filters and enrichment derive new rows
   // rather than editing the shared rows or their nested metadata.
-  const finalModels =
+  const baseModels =
     earlyKeyMeta?.allowAutoCombos === false
       ? (modelsWithoutShadowing?.slice() ?? models.slice(autoRowCount))
       : models.slice();
+  const allowlisted = filterModelsByCatalogAllowlist(
+    baseModels,
+    parseModelsCatalogAllowlist(),
+    aliasToProviderId
+  );
   // The operator setting intersects with the key's own catalog scope.
-  return combosOnly ? finalModels.filter((m) => m.owned_by === "combo") : finalModels;
+  return combosOnly ? allowlisted.filter((m) => m.owned_by === "combo") : allowlisted;
 }
 
 async function applyCatalogKeyScope(
