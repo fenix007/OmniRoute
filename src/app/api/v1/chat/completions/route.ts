@@ -72,7 +72,10 @@ import { gateBifrostFastPath } from "@/shared/services/bifrost/bifrostFastPathGa
 
 import { buildInjectionBlockedBody } from "@/lib/guardrails/injectionBlockedResponse";
 import {
+  GuardrailFailClosedError,
   STANDARD_GUARDRAIL_POLICY,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
   runWithRequestGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "@/lib/guardrails/anonPolicy";
@@ -143,7 +146,9 @@ async function postHandler(request: any) {
   // its matcher can miss path variants (e.g. uppercase /V1/ aliases), so the
   // handler enforces authentication independently. Without this, a proxy
   // bypass means unauthenticated upstream dispatch.
-  const nativeOnly = usesNativeRequiredApiKeyTransport(request);
+  const guardrailPolicy = getActiveRequestGuardrailPolicy();
+  const nativeOnly =
+    usesNativeRequiredApiKeyTransport(request) || guardrailPolicy.disableBifrostFastPath;
   const authRejection = await enforceClientApiRouteAuth(request);
   if (authRejection) return authRejection;
 
@@ -340,6 +345,17 @@ async function postHandler(request: any) {
         }
       }
     } catch (error) {
+      if (guardrailPolicy.failClosedOnGuardError) {
+        console.error(
+          "[SECURITY] Prompt injection guard failed closed under enforce_anon:",
+          error instanceof Error ? error.name : "Error"
+        );
+        return finishAdmission(
+          buildGuardrailFailClosedResponse(
+            new GuardrailFailClosedError("prompt-injection", "injection")
+          )
+        );
+      }
       console.error("[SECURITY] Prompt injection guard failed:", error);
     }
 

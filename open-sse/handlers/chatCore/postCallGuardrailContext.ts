@@ -14,6 +14,7 @@ import {
   resolveDisabledGuardrails as defaultResolveDisabled,
   type GuardrailContext,
 } from "@/lib/guardrails";
+import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
 
 type LoggerLike = GuardrailContext["log"];
 type HeadersLike = Headers | Record<string, unknown> | null;
@@ -43,14 +44,17 @@ export function buildPostCallGuardrailContext(
 ): GuardrailContext {
   const headers = (args.clientRawRequest?.headers as HeadersLike) ?? null;
   const apiKeyInfo = optionalRecord(args.apiKeyInfo);
+  const guardrailPolicy = getActiveRequestGuardrailPolicy();
   return {
     apiKeyInfo,
     disabledGuardrails: resolveDisabledGuardrails({
       apiKeyInfo,
       body: args.body,
       headers,
+      guardrailPolicy,
     }),
     endpoint: optionalString(args.clientRawRequest?.endpoint),
+    guardrailPolicy,
     headers,
     log: args.log,
     method: "POST",

@@ -33,6 +33,7 @@ import { CORS_HEADERS, handleCorsOptions } from "@/shared/utils/cors";
 import { stripSensitiveResponseHeaders } from "@omniroute/open-sse/utils/upstreamResponseHeaders";
 import { createInjectionGuard } from "@/middleware/promptInjectionGuard";
 import { wouldRefuseAgent } from "@/lib/guardrails/agentGuard/enforcement";
+import { isRedactionOn } from "@/shared/services/bifrost/redactionSwitches";
 import * as log from "@/sse/utils/logger";
 import { getRelayTokenByHash, checkRateLimit, recordRelayUsage } from "@/lib/db/relayProxies";
 import {
@@ -86,6 +87,28 @@ export async function POST(request: Request) {
   const startTime = Date.now();
   const { forensic: clientIp, throttleKey } = getClientIp(request);
   const userAgent = sanitizeForensicHeader(request.headers.get("user-agent"));
+
+  // Closing P0-1 / #24082 gap: dedicated /bifrost relay bypasses handleChat() guardrails,
+  // so refuse direct sidecar relay whenever enforce_anon or global redaction is active.
+  if (await isRedactionOn()) {
+    return new Response(
+      JSON.stringify({
+        error: {
+          message:
+            "Direct Bifrost relay is unavailable while redaction is active; use the native route",
+          type: "permission_error",
+          code: "bifrost_redaction_bypass_blocked",
+        },
+      }),
+      {
+        status: 403,
+        headers: {
+          ...JSON_CORS_HEADERS,
+          "X-Bifrost-Fallback": "/api/v1/relay/chat/completions",
+        },
+      }
+    );
+  }
 
   if (!BIFROST_ENABLED) {
     return new Response(

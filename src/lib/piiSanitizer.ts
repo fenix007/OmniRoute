@@ -38,6 +38,7 @@ const getMode = (): PiiMode => {
 };
 
 function getModeFor(options: SanitizePiiOptions): PiiMode {
+  if (options.force) return "redact";
   const mode = getMode();
   return mode === "block" && options.stored ? "redact" : mode;
 }
@@ -129,6 +130,8 @@ export interface SanitizePiiOptions {
   recordStats?: boolean;
   /** The text is kept (log, history, memory), not returned to the client: `block` redacts it. */
   stored?: boolean;
+  /** Force redaction regardless of global PII_RESPONSE_SANITIZATION flag (e.g. enforce_anon). */
+  force?: boolean;
 }
 
 /** Options for text that is kept, not returned to the client. */
@@ -455,7 +458,7 @@ export function sanitizePII(
   isStreaming = false,
   options: SanitizePiiOptions = {}
 ): SanitizeResult {
-  if (!isEnabled() || !text || typeof text !== "string") {
+  if ((!options.force && !isEnabled()) || !text || typeof text !== "string") {
     return { text, detections: [], redacted: false };
   }
 
@@ -483,7 +486,7 @@ export async function sanitizePIIAsync(
   isStreaming = false,
   options: SanitizePiiOptions = {}
 ): Promise<SanitizeResult> {
-  if (!isEnabled() || !text || typeof text !== "string") {
+  if ((!options.force && !isEnabled()) || !text || typeof text !== "string") {
     return { text, detections: [], redacted: false };
   }
   if (text.length <= PII_ASYNC_CHUNK_SIZE) {
@@ -583,7 +586,7 @@ export function sanitizePIIResponse(response: any, force = false): any {
       }
       if (!obj) return obj;
       if (typeof obj === "string") {
-        return sanitizePII(obj, force, { recordStats: true }).text;
+        return sanitizePII(obj, false, { recordStats: true, force }).text;
       }
       if (typeof obj === "object") {
         if (visited.has(obj)) {
@@ -630,7 +633,7 @@ export function sanitizePIIResponse(response: any, force = false): any {
     // Fail secure — try raw string sanitization instead of failing open
     try {
       const serialized = JSON.stringify(response);
-      const { text: sanitized } = sanitizePII(serialized, force, { recordStats: true });
+      const { text: sanitized } = sanitizePII(serialized, false, { recordStats: true, force });
       return JSON.parse(sanitized);
     } catch (fallbackErr) {
       // Suppress err.message — never surface upstream error detail to the client

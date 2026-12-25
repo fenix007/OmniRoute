@@ -10,7 +10,10 @@ import { getModelInfo, getComboForModel } from "@/sse/services/model";
 import { generateRequestId } from "@/shared/utils/requestId";
 import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
 import {
+  GuardrailFailClosedError,
   STANDARD_GUARDRAIL_POLICY,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
   runWithRequestGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "@/lib/guardrails/anonPolicy";
@@ -237,6 +240,17 @@ async function postHandler(request: any) {
     try {
       guardResult = injectionGuard(parsedBody);
     } catch (error) {
+      if (getActiveRequestGuardrailPolicy().failClosedOnGuardError) {
+        console.error(
+          "[SECURITY] Injection guard failed closed under enforce_anon:",
+          error instanceof Error ? error.name : "Error"
+        );
+        return finishAdmission(
+          buildGuardrailFailClosedResponse(
+            new GuardrailFailClosedError("prompt-injection", "injection")
+          )
+        );
+      }
       console.error("[SECURITY] Injection guard error:", error);
       return finishAdmission(
         new Response(JSON.stringify({ error: "Security check failed" }), {

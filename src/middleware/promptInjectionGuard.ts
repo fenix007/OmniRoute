@@ -11,6 +11,12 @@ import {
   type PromptInjectionGuardrailOptions,
 } from "@/lib/guardrails/promptInjection";
 import { CORS_HEADERS } from "@/shared/utils/cors";
+import { isAnthropicMessagesPath } from "@/shared/utils/anthropicErrorEnvelope";
+import {
+  GuardrailFailClosedError,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
 import {
   RequestBodyTooLargeError,
   bodyTooLargeResponse,
@@ -114,6 +120,22 @@ export function withInjectionGuard(handler: any, options: any = {}) {
         }
       }
     } catch (error) {
+      if (getActiveRequestGuardrailPolicy().failClosedOnGuardError) {
+        let pathname = "";
+        try {
+          pathname = new URL(request.url).pathname;
+        } catch {
+          // ignore
+        }
+        console.error(
+          "[SECURITY] Injection guard failed closed under enforce_anon:",
+          error instanceof Error ? error.name : "Error"
+        );
+        return buildGuardrailFailClosedResponse(
+          new GuardrailFailClosedError("prompt-injection", "injection"),
+          { anthropicEnvelope: isAnthropicMessagesPath(pathname) }
+        );
+      }
       console.error("[SECURITY] Injection guard error:", error);
       return new Response(JSON.stringify({ error: "Security check failed" }), {
         status: 500,

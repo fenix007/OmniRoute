@@ -9,6 +9,7 @@ import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
 import { toAnthropicErrorResponse } from "@/shared/utils/anthropicErrorEnvelope";
 import {
   STANDARD_GUARDRAIL_POLICY,
+  getActiveRequestGuardrailPolicy,
   runWithRequestGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "@/lib/guardrails/anonPolicy";
@@ -196,9 +197,10 @@ async function postHandler(request: any, context: any, preParsedBody: any = null
   const accept = String(request.headers?.get?.("accept") || "");
   const wantsStreaming = resolveStreamFlag(body?.stream, accept, "claude");
 
-  // Bifrost sidecar fast-path (falls back to the native pipeline below on 5xx / error).
-  const relayBackend = resolveRelayRoutingBackend();
-  const bifrostConfig = getBifrostRoutingConfig();
+  // Bifrost sidecar fast-path (disabled unconditionally under enforce_anon; falls back to native on 5xx/error).
+  const disableBifrost = getActiveRequestGuardrailPolicy().disableBifrostFastPath;
+  const relayBackend = disableBifrost ? "ts" : resolveRelayRoutingBackend();
+  const bifrostConfig = disableBifrost ? null : getBifrostRoutingConfig();
   if (wantsStreaming) {
     const fastPathResult = await tryBifrostFastPath(request, body, bifrostConfig, relayBackend);
     if (fastPathResult.response) {

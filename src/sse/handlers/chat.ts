@@ -166,6 +166,14 @@ import {
   isOpenAIResponsesStoreEnabled,
 } from "@/lib/providers/requestDefaults";
 import { guardrailRegistry, resolveDisabledGuardrails } from "@/lib/guardrails";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
+  isGuardrailFailClosedError,
+} from "@/lib/guardrails/anonPolicy";
+import { isAnthropicMessagesPath } from "@/shared/utils/anthropicErrorEnvelope";
+import { assertAnonGuardrailsRegistered } from "@/lib/guardrails/registry";
 import { getActiveRequestTokenVault } from "@/lib/pii/tokenVault";
 import { runWithRequestTokenVault } from "@/lib/pii/requestTokenVaultScope";
 import {
@@ -1045,22 +1053,54 @@ async function handleAdmittedChat(
 
   // Guardrail pre-call pipeline — prompt injection, PII masking, and future custom rules.
   telemetry.startPhase("validate");
-  const preCallGuardrails = await guardrailRegistry.runPreCallHooks(body, {
-    apiKeyInfo: apiKeyInfo as any,
-    disabledGuardrails: resolveDisabledGuardrails({
-      apiKeyInfo: (apiKeyInfo ?? null) as any,
-      body,
+  const guardrailPolicy = getActiveRequestGuardrailPolicy();
+  let preCallGuardrails: Awaited<ReturnType<typeof guardrailRegistry.runPreCallHooks>>;
+  try {
+    if (guardrailPolicy.forcePiiMasking || guardrailPolicy.forceCredentialMasking) {
+      assertAnonGuardrailsRegistered();
+    }
+    preCallGuardrails = await guardrailRegistry.runPreCallHooks(body, {
+      apiKeyInfo: apiKeyInfo as any,
+      disabledGuardrails: resolveDisabledGuardrails({
+        apiKeyInfo: (apiKeyInfo ?? null) as any,
+        body,
+        headers: request.headers,
+        guardrailPolicy,
+      }),
+      endpoint: new URL(request.url).pathname,
+      guardrailPolicy,
       headers: request.headers,
-    }),
-    endpoint: new URL(request.url).pathname,
-    headers: request.headers,
-    log,
-    method: request.method,
-    model: modelStr,
-    signal,
-    stream: body?.stream === true,
-    tokenVault: getActiveRequestTokenVault() ?? null,
-  });
+      log,
+      method: request.method,
+      model: modelStr,
+      signal,
+      stream: body?.stream === true,
+      tokenVault: guardrailPolicy.forceIrreversibleMasking
+        ? null
+        : (getActiveRequestTokenVault() ?? null),
+    });
+  } catch (error) {
+    if (guardrailPolicy.failClosedOnGuardError || isGuardrailFailClosedError(error)) {
+      const pathname = new URL(request.url).pathname;
+      log.error("GUARDRAIL", "Pre-call guardrail failed closed under enforce_anon", {
+        guardrail: isGuardrailFailClosedError(error) ? error.guardrail : "unknown",
+      });
+      return logHandlerRejection(
+        buildGuardrailFailClosedResponse(error, {
+          anthropicEnvelope: isAnthropicMessagesPath(pathname),
+        }),
+        {
+          path: pathname,
+          model: modelStr,
+          requestBody: { redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER },
+          apiKeyId: apiKeyInfo?.id ?? null,
+          apiKeyName: apiKeyInfo?.name ?? null,
+          correlationId: reqId,
+        }
+      );
+    }
+    throw error;
+  }
   if (preCallGuardrails.blocked) {
     log.warn("GUARDRAIL", "Request blocked during pre-call guardrails", {
       guardrail: preCallGuardrails.guardrail,
@@ -1074,7 +1114,9 @@ async function handleAdmittedChat(
       {
         path: new URL(request.url).pathname,
         model: modelStr,
-        requestBody: body ?? null,
+        requestBody: guardrailPolicy.suppressRawErrorLogs
+          ? { redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER }
+          : (body ?? null),
         apiKeyId: apiKeyInfo?.id ?? null,
         apiKeyName: apiKeyInfo?.name ?? null,
         correlationId: reqId,
@@ -1085,6 +1127,16 @@ async function handleAdmittedChat(
   const modelBeforeGuardrails =
     typeof body?.model === "string" && body.model.length > 0 ? body.model : modelStr;
   body = preCallGuardrails.payload;
+  // Under enforce_anon, never let raw unmasked input linger in clientRawRequest / effectiveInput.
+  if (guardrailPolicy.suppressRawErrorLogs && clientRawRequest) {
+    clientRawRequest = {
+      ...clientRawRequest,
+      body: preCallGuardrails.payload,
+      ...(Array.isArray((body as { input?: unknown }).input)
+        ? { effectiveInput: (body as { input: unknown[] }).input }
+        : {}),
+    };
+  }
   // Opt-in (OMNIROUTE_IMAGE_NORMALIZATION=1): normalize inline vision images
   // (RGB, ≤4096 long edge, ~4MP, baseline JPEG/PNG) before any dispatch —
   // every combo target and retry sees the same normalized bytes. No-op and
@@ -2942,6 +2994,13 @@ async function handleSingleModelChat(
           )
         );
       else agyLease.release(leaseId);
+      if (
+        !result.success &&
+        (result as { nonRetryableGuardrailFailClosed?: boolean }).nonRetryableGuardrailFailClosed &&
+        result.response
+      ) {
+        return result.response;
+      }
       const staleCodexFailure = !result.success && !isCodexResponseCurrent(result.response);
       if (
         staleCodexFailure &&

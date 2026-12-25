@@ -1,4 +1,5 @@
 import { wouldRefuseAgent } from "@/lib/guardrails/agentGuard/enforcement";
+import { isRedactionOn } from "@/shared/services/bifrost/redactionSwitches";
 import * as log from "@/sse/utils/logger";
 import { enforceApiKeyPolicy, requestedModelResolvesToCombo } from "@/shared/utils/apiKeyPolicy";
 import { resolveApiKeyForcedModel } from "@/sse/handlers/apiKeyForcedModel";
@@ -40,6 +41,10 @@ export async function gateBifrostFastPath(
     return { rejection: null, allow: false };
   }
   if (request.headers.get("x-route-model")?.trim()) {
+    return { rejection: null, allow: false };
+  }
+  // Policy-aware #24076: stay on native pipeline under enforce_anon OR when any global redaction flag is on.
+  if (await isRedactionOn()) {
     return { rejection: null, allow: false };
   }
   if (await resolveApiKeyForcedModel(request)) {

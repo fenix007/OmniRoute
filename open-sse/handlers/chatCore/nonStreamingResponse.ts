@@ -43,6 +43,12 @@ import {
 } from "../chatCore/responseHeaders.ts";
 
 import { maybeSyncClaudeExtraUsageState } from "../chatCore/telemetryHelpers.ts";
+import {
+  GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
+  isGuardrailFailClosedError,
+} from "@/lib/guardrails/anonPolicy";
 import { recordFinalInputCalibration } from "./contextEstimation.ts";
 import { isEmptyUsage, isEstimatedUsage } from "../../utils/usageTracking.ts";
 
@@ -962,10 +968,63 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
       responsePayloadFormat,
       clientResponseFormat,
     });
-    const postCallGuardrails = await guardrailRegistry.runPostCallHooks(
-      translatedResponse,
-      guardrailContext
-    );
+    const activeGuardrailPolicy = getActiveRequestGuardrailPolicy();
+    let postCallGuardrails: Awaited<ReturnType<typeof guardrailRegistry.runPostCallHooks>>;
+    try {
+      postCallGuardrails = await guardrailRegistry.runPostCallHooks(
+        translatedResponse,
+        guardrailContext
+      );
+    } catch (error) {
+      if (activeGuardrailPolicy.failClosedOnGuardError || isGuardrailFailClosedError(error)) {
+        const safeMessage = "Privacy guardrail unavailable; request rejected fail-closed";
+        const redactedStub = { redacted: GUARDRAIL_FAIL_CLOSED_REDACTED_MARKER };
+        persistAttemptLogs({
+          servedModel: billingModel,
+          upstreamHttpSelection,
+          status: 503,
+          tokens: usage,
+          buyerCostMicro: okLeg.buyerCostMicro,
+          responseBody: redactedStub,
+          providerRequest: redactedStub,
+          providerResponse: redactedStub,
+          clientResponse: buildErrorBody(503, safeMessage, undefined, {
+            code: "guardrail_fail_closed",
+            type: "server_error",
+          }),
+          claudeCacheMeta: claudePromptCacheLogMeta,
+          claudeCacheUsageMeta: cacheUsageLogMeta,
+          geminiPromptCache: cacheUsageLogMeta?.geminiPromptCache,
+          cacheSource: "upstream",
+        });
+        finalizePendingScope(pendingScope, {
+          providerResponse: redactedStub,
+          clientResponse: redactedStub,
+        });
+        return {
+          response: {
+            success: false,
+            status: 503,
+            error: safeMessage,
+            errorCode: "guardrail_fail_closed",
+            nonRetryableGuardrailFailClosed: true,
+            response: buildGuardrailFailClosedResponse(error),
+          },
+          carry: {
+            translatedBody,
+            currentModel,
+            finalBody,
+            providerResponse,
+            providerHeaders,
+            effectiveServiceTier,
+            claudePromptCacheLogMeta,
+            reasoningReplayHistory,
+            pipelineRecovered,
+          },
+        };
+      }
+      throw error;
+    }
     translatedResponse = postCallGuardrails.response;
 
     const responseUsage = isJsonRecord(usage)
