@@ -32,6 +32,7 @@ const CodexResetCreditBodySchema = z.object({
   connectionId: ConnectionIdSchema,
   idempotencyKey: z.string().trim().min(1).max(256),
   creditId: z.string().trim().min(1).max(512).optional(),
+  expectedCreditExpiresAt: z.string().datetime({ offset: true }).optional(),
 });
 
 function isResetCreditError(
@@ -180,7 +181,8 @@ export async function POST(request: Request) {
       const result = await consumeCodexResetCredit(
         parsed.data.connectionId,
         parsed.data.idempotencyKey,
-        parsed.data.creditId
+        parsed.data.creditId,
+        parsed.data.expectedCreditExpiresAt
       );
       return NextResponse.json({ ok: true, ...result });
     }
