@@ -49,9 +49,10 @@ function indexOrFail(source: string, needle: string, from = 0) {
 
 // ─── 3. Coverage: who reaches the hooks ──────────────────────────────────────
 
-test("runPreCallHooks has exactly two production callers: the chat handler and the guardrail test API", () => {
+test("runPreCallHooks has exactly three production callers: chat handler, embeddings (enforce_anon), and guardrail test API", () => {
   assert.deepEqual(filesMatching(/\.runPreCallHooks\s*\(/), [
     "src/app/api/guardrails/test/route.ts",
+    "src/app/api/v1/embeddings/route.ts",
     "src/sse/handlers/chat.ts",
   ]);
   // The chat handler calls it once.
@@ -88,16 +89,21 @@ test("the chat handler is imported by exactly these modules (the chat-family rou
   ]);
 });
 
-test("image, embeddings and audio routes never reach the guardrail registry", () => {
+test("image and audio routes never reach the guardrail registry (embeddings wires enforce_anon preCall)", () => {
   const routes = SOURCE_FILES.filter((file) =>
-    /^src\/app\/api\/v1\/(images|embeddings|audio)\/.*route\.ts$/.test(file)
+    /^src\/app\/api\/v1\/(images|audio)\/.*route\.ts$/.test(file)
   );
-  assert.ok(routes.length >= 6, `expected the image/embeddings/audio routes, got ${routes}`);
+  assert.ok(routes.length >= 5, `expected the image/audio routes, got ${routes}`);
   for (const route of routes) {
     const source = read(route);
     assert.ok(!/sse\/handlers\/chat["']/.test(source), `${route} imports the chat handler`);
     assert.ok(!/lib\/guardrails/.test(source), `${route} imports the guardrail registry`);
   }
+  assert.match(
+    read("src/app/api/v1/embeddings/route.ts"),
+    /guardrailRegistry\.runPreCallHooks/,
+    "embeddings route wires enforce_anon pre-call guardrails before createEmbeddingResponse"
+  );
   // The only injection check those routes get is the legacy middleware facade (prompt
   // injection only; see the disable-channel characterization in the behavioral file).
   for (const route of [

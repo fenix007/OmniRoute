@@ -570,12 +570,12 @@ function checkToolInput(input: unknown, depth: number, level = 0): void {
 /**
  * Sanitize PII in a full response object (OpenAI-compatible format).
  */
-export function sanitizePIIResponse(response: any): any {
-  if (!isEnabled() || !response) return response;
+export function sanitizePIIResponse(response: any, force = false): any {
+  if ((!force && !isEnabled()) || !response) return response;
 
   try {
     const visited = new WeakSet();
-    const refuses = refusesPiiResponses();
+    const refuses = force ? false : refusesPiiResponses();
     // Deep sanitize the entire response object recursively
     const deepSanitize = (obj: any, depth = 0): any => {
       if (depth > 100) {
@@ -583,7 +583,7 @@ export function sanitizePIIResponse(response: any): any {
       }
       if (!obj) return obj;
       if (typeof obj === "string") {
-        return sanitizePII(obj, false, { recordStats: true }).text;
+        return sanitizePII(obj, force, { recordStats: true }).text;
       }
       if (typeof obj === "object") {
         if (visited.has(obj)) {
@@ -630,7 +630,7 @@ export function sanitizePIIResponse(response: any): any {
     // Fail secure — try raw string sanitization instead of failing open
     try {
       const serialized = JSON.stringify(response);
-      const { text: sanitized } = sanitizePII(serialized, false, { recordStats: true });
+      const { text: sanitized } = sanitizePII(serialized, force, { recordStats: true });
       return JSON.parse(sanitized);
     } catch (fallbackErr) {
       // Suppress err.message — never surface upstream error detail to the client

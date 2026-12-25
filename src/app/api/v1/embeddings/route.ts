@@ -17,9 +17,17 @@ import { withInjectionGuard } from "@/middleware/promptInjectionGuard";
 import { getSpecialtyModelsResponse } from "@/app/api/v1/_shared/specialtyCatalog";
 import {
   STANDARD_GUARDRAIL_POLICY,
+  buildGuardrailFailClosedResponse,
+  getActiveRequestGuardrailPolicy,
+  isGuardrailFailClosedError,
   runWithRequestGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "@/lib/guardrails/anonPolicy";
+import {
+  assertAnonGuardrailsRegistered,
+  guardrailRegistry,
+  resolveDisabledGuardrails,
+} from "@/lib/guardrails/registry";
 
 export const dynamic = "force-dynamic";
 
@@ -85,21 +93,69 @@ async function postHandler(request, _context) {
 
   // Extract API key info for logging
   const apiKeyMeta = policy.apiKeyInfo;
+  const guardrailPolicy = getActiveRequestGuardrailPolicy();
 
-  // Build client raw request for logging
+  let effectiveBody = body as ValidatedEmbeddingBody;
+  let effectiveRawBody = rawBody as Record<string, unknown>;
+
+  // P0-B: Apply fail-closed PII + credential masking BEFORE createEmbeddingResponse so ALL
+  // dispatch branches (external, dynamic provider nodes, local/self-hosted, combos) and
+  // clientRawRequest logs never receive raw unsanitized text.
+  if (guardrailPolicy.forcePiiMasking || guardrailPolicy.forceCredentialMasking) {
+    try {
+      assertAnonGuardrailsRegistered();
+      const preCall = await guardrailRegistry.runPreCallHooks(effectiveBody, {
+        apiKeyInfo: (apiKeyMeta ?? null) as Record<string, unknown> | null,
+        disabledGuardrails: resolveDisabledGuardrails({
+          apiKeyInfo: (apiKeyMeta ?? null) as Record<string, unknown> | null,
+          body: effectiveBody,
+          headers: request.headers,
+          guardrailPolicy,
+        }),
+        endpoint: new URL(request.url).pathname,
+        guardrailPolicy,
+        headers: request.headers,
+        log,
+        method: request.method,
+        model: effectiveBody.model,
+        stream: false,
+      });
+      if (preCall.blocked) {
+        return errorResponse(
+          HTTP_STATUS.BAD_REQUEST,
+          preCall.message || "Request rejected: sensitive content blocked"
+        );
+      }
+      effectiveBody = preCall.payload as ValidatedEmbeddingBody;
+      effectiveRawBody = effectiveBody;
+    } catch (error) {
+      if (guardrailPolicy.failClosedOnGuardError || isGuardrailFailClosedError(error)) {
+        return buildGuardrailFailClosedResponse(error);
+      }
+      throw error;
+    }
+  }
+
+  // Build client raw request for logging (scrubbed under enforce_anon)
+  let endpointPath = "/v1/embeddings";
+  try {
+    endpointPath = new URL(request.url).pathname || endpointPath;
+  } catch {
+    // keep default
+  }
   const clientRawRequest = {
-    endpoint: "/v1/embeddings",
-    body: rawBody,
+    endpoint: endpointPath,
+    body: effectiveRawBody,
     headers: Object.fromEntries(request.headers.entries()),
   };
 
-  return handleValidatedEmbeddingRequestBody(body as ValidatedEmbeddingBody, {
+  return handleValidatedEmbeddingRequestBody(effectiveBody, {
     clientRawRequest,
     apiKeyId: apiKeyMeta?.id || null,
     apiKeyName: apiKeyMeta?.name || null,
     connectionId: null,
     allowedConnections: scope.allowedConnections,
-    isComboTargetAllowed: createComboTargetKeyGate(policy, body.model),
+    isComboTargetAllowed: createComboTargetKeyGate(policy, effectiveBody.model),
   });
 }
 

@@ -12,6 +12,13 @@ import { AudioBridgeGuardrail } from "./audioBridge";
 import { VideoBridgeGuardrail } from "./videoBridge";
 import { CredentialMaskerGuardrail } from "./credentialMasker";
 import { AgentGuardGuardrail } from "./agentGuard/guardrail";
+import {
+  GuardrailFailClosedError,
+  resolveGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "./anonPolicy";
+
+const ANON_MANDATORY_GUARDRAILS = new Set(["pii-masker", "credential-masker", "prompt-injection"]);
 
 /**
  * `preCall`/`postCall` may legitimately return nothing — that is the documented
@@ -91,11 +98,14 @@ export function resolveDisabledGuardrails({
   apiKeyInfo,
   body,
   headers,
+  guardrailPolicy,
 }: {
   apiKeyInfo?: Record<string, unknown> | null;
   body?: unknown;
   headers?: HeadersLike;
+  guardrailPolicy?: RequestGuardrailPolicy | null;
 }): string[] {
+  const policy = resolveGuardrailPolicy(guardrailPolicy);
   const bodyRecord = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
   const metadata =
     bodyRecord?.metadata && typeof bodyRecord.metadata === "object"
@@ -120,7 +130,11 @@ export function resolveDisabledGuardrails({
       ? requestDisabled.filter((name) => name !== "prompt-injection")
       : requestDisabled;
 
-  return [...new Set([...coerceDisabledGuardrails(apiKeyDisabled), ...allowed])];
+  const combined = [...new Set([...coerceDisabledGuardrails(apiKeyDisabled), ...allowed])];
+  if (policy.ignoreCallerOptOuts) {
+    return combined.filter((name) => !ANON_MANDATORY_GUARDRAILS.has(name));
+  }
+  return combined;
 }
 
 export class GuardrailRegistry {
@@ -148,19 +162,39 @@ export class GuardrailRegistry {
   }
 
   private isDisabled(guardrail: BaseGuardrail, context: GuardrailContext) {
+    const policy = resolveGuardrailPolicy(context.guardrailPolicy);
+    const normalized = normalizeGuardrailName(guardrail.name);
+    if (policy.ignoreCallerOptOuts && ANON_MANDATORY_GUARDRAILS.has(normalized)) {
+      return false;
+    }
     const disabled = new Set(
       (context.disabledGuardrails || []).map((entry) => normalizeGuardrailName(entry))
     );
-    return disabled.has(normalizeGuardrailName(guardrail.name));
+    return disabled.has(normalized);
   }
 
   async runPreCallHooks<TPayload = unknown>(payload: TPayload, context: GuardrailContext = {}) {
     const logger = getGuardrailLogger(context);
+    const policy = resolveGuardrailPolicy(context.guardrailPolicy);
+    const effectiveContext: GuardrailContext =
+      context.guardrailPolicy === policy ? context : { ...context, guardrailPolicy: policy };
     const results: GuardrailExecutionResult[] = [];
     let currentPayload = payload;
 
     for (const guardrail of this.guardrails) {
-      if (!guardrail.enabled || this.isDisabled(guardrail, context)) {
+      const normalizedName = normalizeGuardrailName(guardrail.name);
+      if (
+        policy.failClosedOnGuardError &&
+        ANON_MANDATORY_GUARDRAILS.has(normalizedName) &&
+        !guardrail.enabled
+      ) {
+        throw new GuardrailFailClosedError(
+          guardrail.name,
+          "pre",
+          `Mandatory guardrail ${guardrail.name} is disabled under enforce_anon`
+        );
+      }
+      if (!guardrail.enabled || this.isDisabled(guardrail, effectiveContext)) {
         results.push({
           blocked: false,
           guardrail: guardrail.name,
@@ -172,7 +206,7 @@ export class GuardrailRegistry {
       }
 
       try {
-        const result = asGuardrailResult(await guardrail.preCall(currentPayload, context));
+        const result = asGuardrailResult(await guardrail.preCall(currentPayload, effectiveContext));
         const modified = result?.modifiedPayload !== undefined;
         const meta = result?.meta || null;
 
@@ -210,6 +244,13 @@ export class GuardrailRegistry {
         if (context.signal?.aborted) {
           throw new Error("Guardrail processing aborted");
         }
+        if (policy.failClosedOnGuardError) {
+          logger.error?.("GUARDRAIL", `${guardrail.name} pre-call failed closed`, {
+            error: error instanceof Error ? error.name : "Error",
+          });
+          if (error instanceof GuardrailFailClosedError) throw error;
+          throw new GuardrailFailClosedError(guardrail.name, "pre");
+        }
         const message = error instanceof Error ? error.message : String(error);
         results.push({
           blocked: false,
@@ -232,11 +273,26 @@ export class GuardrailRegistry {
 
   async runPostCallHooks<TResponse = unknown>(response: TResponse, context: GuardrailContext = {}) {
     const logger = getGuardrailLogger(context);
+    const policy = resolveGuardrailPolicy(context.guardrailPolicy);
+    const effectiveContext: GuardrailContext =
+      context.guardrailPolicy === policy ? context : { ...context, guardrailPolicy: policy };
     const results: GuardrailExecutionResult[] = [];
     let currentResponse = response;
 
     for (const guardrail of this.guardrails) {
-      if (!guardrail.enabled || this.isDisabled(guardrail, context)) {
+      const normalizedName = normalizeGuardrailName(guardrail.name);
+      if (
+        policy.failClosedOnGuardError &&
+        ANON_MANDATORY_GUARDRAILS.has(normalizedName) &&
+        !guardrail.enabled
+      ) {
+        throw new GuardrailFailClosedError(
+          guardrail.name,
+          "post",
+          `Mandatory guardrail ${guardrail.name} is disabled under enforce_anon`
+        );
+      }
+      if (!guardrail.enabled || this.isDisabled(guardrail, effectiveContext)) {
         results.push({
           blocked: false,
           guardrail: guardrail.name,
@@ -248,7 +304,9 @@ export class GuardrailRegistry {
       }
 
       try {
-        const result = asGuardrailResult(await guardrail.postCall(currentResponse, context));
+        const result = asGuardrailResult(
+          await guardrail.postCall(currentResponse, effectiveContext)
+        );
         const modified = result?.modifiedResponse !== undefined;
         const meta = result?.meta || null;
 
@@ -285,6 +343,13 @@ export class GuardrailRegistry {
       } catch (error) {
         if (context.signal?.aborted) {
           throw new Error("Guardrail processing aborted");
+        }
+        if (policy.failClosedOnGuardError) {
+          logger.error?.("GUARDRAIL", `${guardrail.name} post-call failed closed`, {
+            error: error instanceof Error ? error.name : "Error",
+          });
+          if (error instanceof GuardrailFailClosedError) throw error;
+          throw new GuardrailFailClosedError(guardrail.name, "post");
         }
         const message = error instanceof Error ? error.message : String(error);
         results.push({
@@ -332,6 +397,24 @@ export function resetGuardrailsForTests({ registerDefaults = true } = {}) {
   if (registerDefaults) {
     registerDefaultGuardrails();
   }
+}
+
+export function assertAnonGuardrailsRegistered(registry: GuardrailRegistry = guardrailRegistry) {
+  registerDefaultGuardrails();
+  const registered = new Map(
+    registry.list().map((guardrail) => [normalizeGuardrailName(guardrail.name), guardrail])
+  );
+  for (const required of ["pii-masker", "credential-masker"]) {
+    const guardrail = registered.get(required);
+    if (!guardrail || !guardrail.enabled) {
+      throw new GuardrailFailClosedError(
+        required,
+        "startup",
+        `Required anon guardrail "${required}" is missing or disabled`
+      );
+    }
+  }
+  return true;
 }
 
 registerDefaultGuardrails();

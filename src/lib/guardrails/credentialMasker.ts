@@ -1,6 +1,7 @@
 import { CREDENTIAL_PATTERNS } from "@omniroute/open-sse/utils/credentialPatterns.ts";
 import { getSettings } from "@/lib/db/settings";
 import { BaseGuardrail, type GuardrailContext, type GuardrailResult } from "./base";
+import { resolveGuardrailPolicy } from "./anonPolicy";
 
 export { CREDENTIAL_PATTERNS };
 export type { CredentialPattern } from "@omniroute/open-sse/utils/credentialPatterns.ts";
@@ -190,9 +191,12 @@ export class CredentialMaskerGuardrail extends BaseGuardrail {
 
   async preCall(
     payload: unknown,
-    _context: GuardrailContext
+    context: GuardrailContext
   ): Promise<GuardrailResult<unknown> | void> {
-    if (!(await isCredentialRedactionEnabled())) return { block: false };
+    const policy = resolveGuardrailPolicy(context?.guardrailPolicy);
+    if (!policy.forceCredentialMasking && !(await isCredentialRedactionEnabled())) {
+      return { block: false };
+    }
     const detections: Array<{ type: string; count: number }> = [];
     let redacted: ReturnType<typeof redactPayload>;
     try {
@@ -212,9 +216,12 @@ export class CredentialMaskerGuardrail extends BaseGuardrail {
 
   async postCall(
     response: unknown,
-    _context: GuardrailContext
+    context: GuardrailContext
   ): Promise<GuardrailResult<unknown> | void> {
-    if (!(await isCredentialRedactionEnabled())) return { block: false };
+    const policy = resolveGuardrailPolicy(context?.guardrailPolicy);
+    if (!policy.forceCredentialMasking && !(await isCredentialRedactionEnabled())) {
+      return { block: false };
+    }
     const detections: Array<{ type: string; count: number }> = [];
     let redacted: ReturnType<typeof redactResponse>;
     try {

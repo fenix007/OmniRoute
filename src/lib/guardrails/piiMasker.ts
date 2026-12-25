@@ -6,6 +6,7 @@ import { getPiiRuleConfig } from "@/lib/pii/piiRuleConfig";
 import { recordPiiDetections } from "@/lib/pii/piiDetectionStats";
 
 import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
+import { resolveGuardrailPolicy } from "./anonPolicy";
 
 type PiiDetection = {
   count: number;
@@ -194,7 +195,11 @@ function maskChatToolCalls(record: JsonRecord, mask: (text: string) => string): 
   }
 }
 
-function cloneAndMaskRequestPayload(payload: unknown, tokenize?: Tokenize) {
+function cloneAndMaskRequestPayload(
+  payload: unknown,
+  tokenize?: Tokenize,
+  forceRedact = false
+) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { detections: [] as PiiDetection[], modified: false, payload };
   }
@@ -204,7 +209,7 @@ function cloneAndMaskRequestPayload(payload: unknown, tokenize?: Tokenize) {
   // the DB override chain. The top level is copied shallowly and every branch
   // below rebuilds the containers it touches, so the caller's body is never
   // mutated without paying for a JSON round trip of the whole request up front.
-  const redact = isRequestPiiMaskingEnabled();
+  const redact = forceRedact || isRequestPiiMaskingEnabled();
   // Masking off (the default) changes nothing, so do not scan: a scan only fed a debug count.
   if (!redact) return { detections: [] as PiiDetection[], modified: false, payload };
   const clonedPayload: JsonRecord = { ...(payload as JsonRecord) };
@@ -244,11 +249,11 @@ function cloneAndMaskRequestPayload(payload: unknown, tokenize?: Tokenize) {
   };
 }
 
-function maskResponsesOutput(response: JsonRecord) {
+function maskResponsesOutput(response: JsonRecord, force = false) {
   let modified = false;
 
   if (typeof response.output_text === "string") {
-    const result = sanitizePII(response.output_text, false, { recordStats: true });
+    const result = sanitizePII(response.output_text, force, { recordStats: true });
     if (result.redacted) {
       response.output_text = result.text;
       modified = true;
@@ -264,7 +269,7 @@ function maskResponsesOutput(response: JsonRecord) {
           if (!part || typeof part !== "object") return part;
           const nextPart = { ...(part as JsonRecord) };
           if (typeof nextPart.text === "string") {
-            const result = sanitizePII(nextPart.text, false, { recordStats: true });
+            const result = sanitizePII(nextPart.text, force, { recordStats: true });
             if (result.redacted) {
               nextPart.text = result.text;
               modified = true;
@@ -286,18 +291,25 @@ function maskResponsesOutput(response: JsonRecord) {
  * processPII callers such as the prompt-injection sanitizer never mint. Fail-closed: if the
  * vault path throws, the request is masked again with irreversible placeholders here, because
  * the registry fails open and would forward the original body to the provider.
+ *
+ * Under `enforce_anon` (`policy.forceIrreversibleMasking`), reversible vault minting is
+ * strictly disabled (#22920) and PII masking is forced even when PII_REDACTION_ENABLED=false.
  */
 function maskWithOptionalVault(payload: unknown, context: GuardrailContext | undefined) {
-  const minter = context?.tokenVault;
-  if (!minter || typeof minter.tokenize !== "function") return cloneAndMaskRequestPayload(payload);
+  const policy = resolveGuardrailPolicy(context?.guardrailPolicy);
+  const forceRedact = policy.forcePiiMasking;
+  const minter = policy.forceIrreversibleMasking ? null : context?.tokenVault;
+  if (!minter || typeof minter.tokenize !== "function") {
+    return cloneAndMaskRequestPayload(payload, undefined, forceRedact);
+  }
   const tokenize: Tokenize = (type, value) => minter.tokenize(type, value);
   try {
-    return cloneAndMaskRequestPayload(payload, tokenize);
+    return cloneAndMaskRequestPayload(payload, tokenize, forceRedact);
   } catch (error) {
     context?.log?.warn?.("GUARDRAIL", "pii-masker vault minting failed; using placeholders", {
       error: error instanceof Error ? error.name : "unknown",
     });
-    return cloneAndMaskRequestPayload(payload);
+    return cloneAndMaskRequestPayload(payload, undefined, forceRedact);
   }
 }
 
@@ -325,27 +337,28 @@ export class PIIMaskerGuardrail extends BaseGuardrail {
     };
   }
 
-  async postCall(response: unknown, _context: GuardrailContext): Promise<GuardrailResult<unknown>> {
+  async postCall(response: unknown, context: GuardrailContext): Promise<GuardrailResult<unknown>> {
+    const policy = resolveGuardrailPolicy(context?.guardrailPolicy);
     try {
-      return this.maskResponse(response);
+      return this.maskResponse(response, policy.forceResponseSanitization);
     } catch (error) {
-      // The registry lets a response through when a guardrail throws.
+      // The registry lets a response through when a guardrail throws (unless fail-closed).
       if (!isPiiBlockedResponse(error)) throw error;
       return { block: true, message: "Response blocked by the personal data filter" };
     }
   }
 
-  private maskResponse(response: unknown): GuardrailResult<unknown> {
+  private maskResponse(response: unknown, force = false): GuardrailResult<unknown> {
     if (!response || typeof response !== "object" || Array.isArray(response)) {
       return { block: false };
     }
     // Sanitization off (the default) is a no-op below; skip the clone and two stringifies.
-    if (!isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION")) return { block: false };
+    if (!force && !isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION")) return { block: false };
 
     const clonedResponse = JSON.parse(JSON.stringify(response)) as JsonRecord;
     const before = JSON.stringify(clonedResponse);
-    const sanitized = sanitizePIIResponse(clonedResponse) as JsonRecord;
-    const modifiedResponsesShape = maskResponsesOutput(sanitized);
+    const sanitized = sanitizePIIResponse(clonedResponse, force) as JsonRecord;
+    const modifiedResponsesShape = maskResponsesOutput(sanitized, force);
     const after = JSON.stringify(sanitized);
     const modified = before !== after || modifiedResponsesShape;
 

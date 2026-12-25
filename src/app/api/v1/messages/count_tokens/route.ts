@@ -19,6 +19,7 @@ import { isInputTokenCountPlausible } from "@omniroute/open-sse/utils/usageTrack
 import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
 import {
   STANDARD_GUARDRAIL_POLICY,
+  getActiveRequestGuardrailPolicy,
   runWithRequestGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "@/lib/guardrails/anonPolicy";
@@ -64,6 +65,12 @@ async function postHandler(request: any) {
     model: typeof body.model === "string" ? body.model : undefined,
   };
   const estimated = buildEstimatedCountResponse(body, tokenizerContext);
+  const policy = getActiveRequestGuardrailPolicy();
+  // P0-A: Under enforce_anon (/anon/v1/messages/count_tokens and /anon/v1/v1/messages/count_tokens),
+  // NEVER call executor.countTokens() or send raw conversation bytes upstream.
+  if (policy.localOnlyCountTokens) {
+    return estimated;
+  }
   const requestedModel = typeof body.model === "string" ? body.model : "";
   if (!requestedModel) {
     return estimated;
