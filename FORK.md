@@ -33,12 +33,12 @@ The following `archive/stable-v3.8.48` patches were verified path-by-path agains
 
 | Workstream | Module / Patch | Source (`archive/stable-v3.8.48` or Upstream PR) | Status |
 | --- | --- | --- | --- |
-| **T1.2** | C1: `GET/HEAD /api/auth/dashboard-access` over `isDashboardSessionAuthenticated` → `204`/`401` | `214e687391` | Planned |
-| **T1.2** | C3: `GET /api/usage/[connectionId]/codex-reset-credits` shim + `expectedCreditExpiresAt` (`409 credit_changed`) + backoff on `POST /api/usage/codex-reset-credit` | `21c7de476e`, `0105b6f678`, `08f82715e8` | Planned |
-| **T1.2** | C4: `umask 0027` in `scripts/check-permissions.sh` (right after `set -e`, before `exec "$@"`) | Fork security invariant | Planned |
-| **T1.2** | Two-stage context-window preflight + advisory context limits (audited against `chatBodyAdmission.ts` & `#20432`) | `fdb94e0d5`, `4194ed923` | Planned |
-| **T1.2** | `OMNIROUTE_MODELS_CATALOG_ALLOWLIST` + `OMNIROUTE_MODELS_CATALOG_DISABLE_AUTO` (prod uses `codex,combo,kiro`) | `f506c144b` | Planned |
-| **T1.2** | Fork build & version infra (`.github/workflows/fork-image-fenix007.yml`, `forkVersionCheck.ts`, sidebar badge, `FORK.md`) | `deb497e64`..`e8d831fd4` | Planned |
+| **T1.2** | C1: `GET/HEAD /api/auth/dashboard-access` over `isDashboardSessionAuthenticated` → `204`/`401` | `214e687391` | **Done** (`3bdce28388`) |
+| **T1.2** | C3: `GET /api/usage/[connectionId]/codex-reset-credits` shim + `expectedCreditExpiresAt` (`409 credit_changed`) + backoff on `POST /api/usage/codex-reset-credit` | `21c7de476e`, `0105b6f678`, `08f82715e8` | **Done** (`a52f1b824a`, 44/44 tests) |
+| **T1.2** | C4: `umask 0027` in `scripts/check-permissions.sh` (right after `set -e`, before `exec "$@"`) | Fork security invariant | **Done** (`3bdce28388`) |
+| **T1.2** | Two-stage context-window preflight + advisory context limits (audited against `chatBodyAdmission.ts` & `#20432`) | `fdb94e0d5`, `4194ed923` | **Superseded by `v3.8.56`** (`comboStructure.ts:885`, `estimateFinalInputTokenBreakdownAsync`, `#14931`, `#15289`, `#20432`, `enforceFinalOutputTokenBudget`; verified 67/67 upstream tests) |
+| **T1.2** | `OMNIROUTE_MODELS_CATALOG_ALLOWLIST` + `OMNIROUTE_MODELS_CATALOG_DISABLE_AUTO` (prod uses `codex,combo,kiro`) | `f506c144b` | **Done** (`32b53338f0`, 48/48 tests) |
+| **T1.2** | Fork build & version infra (`fork-runner-x86v1` Debian Trixie Node 26.15.1 stage in `Dockerfile`, `.github/workflows/fork-image-fenix007.yml`, `forkVersionCheck.ts`, sidebar badge, `FORK.md`) | `deb497e64`..`e8d831fd4` + `T0.6b` x86-64-v1 fix | **Done** (`996ced0570`, 44/44 tests) |
 | **T1.3a** | Codex `unauthorized_recovery` refresh contract + dead-token cache + probe recovery (audited against `238_codex_connection_fences.sql` & `#21226`) | `82cd74def` | Planned |
 | **T1.3a** | Codex `quota-deadline` account strategy (actively used in prod `providerStrategies.codex`) + throttled steering + per-attempt latency | `d5e638b40`..`60afe7c64` | Planned |
 | **T1.3a** | Codex overload quarantine escalation + pre-output SSE retry + `retryCodexAccountOnTimeout` + legacy `_session_<uuid>` / `principalId` (`ai-router2-734i`) + `/responses/compact` verification (`ai-router2-u7kl`) | `ed2aa1ddb`, `724f88d22`, `de55a10ff`, `1df74370b`, `0a5f7f423` | Planned |
