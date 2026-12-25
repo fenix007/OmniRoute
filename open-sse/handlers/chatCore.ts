@@ -3539,9 +3539,13 @@ async function handleChatCoreInner({
     const refreshSignal = clientRawRequest?.signal?.aborted
       ? clientRawRequest.signal
       : streamController.signal;
+    const refreshCredentials =
+      provider === "codex"
+        ? { ...targetCredentials, refreshReason: "unauthorized_recovery" }
+        : targetCredentials;
     const newCredentials = await runReactiveRefresh({
       executor,
-      credentials: targetCredentials,
+      credentials: refreshCredentials,
       persist: persistFn,
       connectionId: casConnectionId,
       attemptedRefreshToken,
@@ -4045,6 +4049,8 @@ async function handleChatCoreInner({
           });
         } else if (
           errorType === PROVIDER_ERROR_TYPES.MODEL_NOT_FOUND &&
+          // Codex /responses/compact endpoint 404 is endpoint unavailability, not a dead model/account.
+          !(provider === "codex" && statusCode === 404 && isCompactResponsesEndpoint(endpointPath)) &&
           // Codex can return this refusal between successful calls on the same account.
           !(
             provider === "codex" &&

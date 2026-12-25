@@ -20,6 +20,7 @@ const CIRCUIT_BREAKER_THRESHOLD = 5; // consecutive failures before tripping
 const CIRCUIT_BREAKER_COOLDOWN = 30 * 60 * 1000; // 30 minutes
 const CIRCUIT_BREAKER_REGISTRY_CAP = 500; // max entries; blocked entries are never evicted
 const REFRESH_TIMEOUT_MS = 30_000; // 30s max per refresh attempt
+const CODEX_REFRESH_TIMEOUT_MS = 45_000; // 45s max for Codex OAuth token exchange
 
 export type TokenRefreshBreakerScope = "provider" | "connection";
 
@@ -332,7 +333,9 @@ export async function refreshWithRetry(
 
     try {
       throwIfClientAborted(signal);
-      const result = await raceClientAbort(withTimeout(refreshFn, REFRESH_TIMEOUT_MS), signal);
+      const attemptTimeoutMs =
+        provider === "codex" ? CODEX_REFRESH_TIMEOUT_MS : REFRESH_TIMEOUT_MS;
+      const result = await raceClientAbort(withTimeout(refreshFn, attemptTimeoutMs), signal);
       throwIfClientAborted(signal);
       if (result) return completeRefreshAttempt(result, key, log);
     } catch (error) {

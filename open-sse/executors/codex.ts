@@ -4,6 +4,12 @@ import { getCodexRequestDefaults } from "@/lib/providers/requestDefaults";
 import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
 import { copyCodexRequestForMutation } from "./codex/requestCopy.ts";
 import {
+  CodexAttemptObserver,
+  codexSlowStartThresholdMs,
+  describeCodexRequestClass,
+  observeCodexSseResponse,
+} from "../services/codexAttemptLatency.ts";
+import {
   parsePersistentModeIntent,
   validateSharedPersistentInvariants,
   CODEX_APP_SERVER_MIN_PERSISTENT_VERSION,
@@ -1052,8 +1058,18 @@ export class CodexExecutor extends BaseExecutor {
         finalResp.body &&
         finalResp.headers.get("content-type")?.includes("text/event-stream")
       ) {
-        (httpResult as { response: Response }).response =
-          terminateCodexHttpStreamOnTerminal(finalResp);
+        const observer = new CodexAttemptObserver({
+          connectionId: nextInput.credentials?.connectionId ?? null,
+          transport: "http",
+        });
+        observer.setRequestClass(
+          describeCodexRequestClass(httpResult.transformedBody ?? nextInput.body, nextInput.model)
+        );
+        observer.armSlowStart(codexSlowStartThresholdMs());
+        (httpResult as { response: Response }).response = observeCodexSseResponse(
+          terminateCodexHttpStreamOnTerminal(finalResp),
+          observer
+        );
       }
       return httpResult;
     }

@@ -350,6 +350,8 @@ function incompatibleMediaResponse(
 export function buildTargetTimeoutRunner(deps: {
   handleSingleModel: HandleSingleModel;
   comboTargetTimeoutMs: number;
+  retryCodexAccountOnTimeout?: boolean;
+  signal?: AbortSignal | null;
   log: ComboLogger;
   resolveTargetTimeoutMs?: (
     target?: SingleModelTarget
@@ -370,11 +372,113 @@ export function buildTargetTimeoutRunner(deps: {
   const {
     handleSingleModel,
     comboTargetTimeoutMs,
+    retryCodexAccountOnTimeout = false,
+    signal: outerRequestSignal = null,
     log,
     resolveTargetTimeoutMs,
     resolveDeclaredTargetBudgetMs,
   } = deps;
   ensureDiagnosticListener();
+
+  const runTimedAttempt = async (
+    b: Record<string, unknown>,
+    modelStr: string,
+    attemptTarget: SingleModelTarget | undefined,
+    effectiveTimeoutMs: number,
+    reasoningHoldback: ReasoningHoldbackRequest | undefined
+  ): Promise<{ response: Response; timedOut: boolean }> => {
+    const startedAt = Date.now();
+    const timeoutController = new AbortController();
+    let resolveTimeout: (response: Response) => void = () => {};
+    const timeoutPromise = new Promise<Response>((resolve) => {
+      resolveTimeout = resolve;
+    });
+    const budget = createTargetBudget({
+      timeoutMs: effectiveTimeoutMs,
+      modelStr,
+      startedAt,
+      log,
+      onExpire: () => {
+        const abortErr = new Error(COMBO_PER_MODEL_TIMEOUT_REASON);
+        recordTimeoutContext({
+          modelStr,
+          timeoutMs: effectiveTimeoutMs,
+          abortError: abortErr,
+          timestamp: Date.now(),
+        });
+        log.warn(
+          "COMBO",
+          `Model ${modelStr} exceeded ${effectiveTimeoutMs}ms timeout — falling back`
+        );
+        timeoutController.abort(abortErr);
+        resolveTimeout(targetTimeoutResponse(modelStr));
+      },
+    });
+    const parentHedgeSignal = attemptTarget?.modelAbortSignal ?? null;
+    const signalsToCombine: AbortSignal[] = [timeoutController.signal];
+    if (parentHedgeSignal) signalsToCombine.push(parentHedgeSignal);
+    if (outerRequestSignal) signalsToCombine.push(outerRequestSignal);
+    const targetSignal =
+      signalsToCombine.length > 1 ? AbortSignal.any(signalsToCombine) : timeoutController.signal;
+    const targetWithSignal = {
+      ...(attemptTarget ?? {}),
+      // Keep the caller's abort linked after headers are returned: the attempt's
+      // response-quality peek may still be consuming this target's stream.
+      modelAbortSignal: targetSignal,
+      comboFirstOutput: budget.hook,
+    };
+    let dispatched: Response;
+    try {
+      dispatched = await Promise.race([
+        handleSingleModel(b, modelStr, targetWithSignal)
+          .then((result) => {
+            if (budget.isExpired()) void result.body?.cancel().catch(() => {});
+            return result;
+          })
+          .catch((err) => {
+            if (budget.isExpired()) {
+              // Inner call rejected because we aborted it. The synthetic 504 from timeoutPromise
+              // already won the race; resolve cleanly without leaking err.message.
+              return new Response(null, { status: 599 });
+            }
+            return errorResponse(502, err?.message ?? "Upstream model error");
+          }),
+        timeoutPromise,
+      ]).catch((raceErr) => {
+        // Defensive: should never fire — both race branches always resolve.
+        const detail = raceErr instanceof Error ? raceErr.message : String(raceErr);
+        log.error?.(
+          "COMBO",
+          `Unexpected rejection in combo timeout race for ${modelStr}: ${detail}`
+        );
+        return errorResponse(502, `Combo timeout dispatch error: ${detail}`);
+      });
+    } finally {
+      budget.settle();
+    }
+
+    const gated = await gateFirstOutput({
+      dispatched,
+      modelStr,
+      target: attemptTarget,
+      effectiveTimeoutMs,
+      startedAt,
+      timeoutController,
+      signal: targetSignal,
+      resolveDeclaredTargetBudgetMs,
+      log,
+      reasoningHoldback,
+    });
+    const timedOut =
+      budget.isExpired() ||
+      (gated !== dispatched &&
+        gated.status === 504 &&
+        timeoutController.signal.aborted &&
+        !outerRequestSignal?.aborted &&
+        !parentHedgeSignal?.aborted);
+    return { response: gated, timedOut };
+  };
+
   return async (
     b: Record<string, unknown>,
     modelStr: string,
@@ -417,84 +521,65 @@ export function buildTargetTimeoutRunner(deps: {
       );
     }
 
-    const startedAt = Date.now();
-    const timeoutController = new AbortController();
-    let resolveTimeout: (response: Response) => void = () => {};
-    const timeoutPromise = new Promise<Response>((resolve) => {
-      resolveTimeout = resolve;
-    });
-    const budget = createTargetBudget({
-      timeoutMs: effectiveTimeoutMs,
+    let firstSelectedConnectionId: string | null = null;
+    const callerOnSelected = target?.onConnectionSelected;
+    const firstTarget: SingleModelTarget | undefined = retryCodexAccountOnTimeout
+      ? ({
+          ...(target ?? {}),
+          onConnectionSelected: (connectionId: string) => {
+            firstSelectedConnectionId = connectionId;
+            callerOnSelected?.(connectionId);
+          },
+        } as SingleModelTarget)
+      : target;
+
+    const first = await runTimedAttempt(
+      b,
       modelStr,
-      startedAt,
-      log,
-      onExpire: () => {
-        const abortErr = new Error(COMBO_PER_MODEL_TIMEOUT_REASON);
-        recordTimeoutContext({
-          modelStr,
-          timeoutMs: effectiveTimeoutMs,
-          abortError: abortErr,
-          timestamp: Date.now(),
-        });
-        log.warn(
-          "COMBO",
-          `Model ${modelStr} exceeded ${effectiveTimeoutMs}ms timeout — falling back`
-        );
-        timeoutController.abort(abortErr);
-        resolveTimeout(targetTimeoutResponse(modelStr));
-      },
-    });
-    const parentHedgeSignal = target?.modelAbortSignal ?? null;
-    const targetSignal = parentHedgeSignal
-      ? AbortSignal.any([timeoutController.signal, parentHedgeSignal])
-      : timeoutController.signal;
-    const targetWithSignal = {
-      ...(target ?? {}),
-      // Keep the caller's abort linked after headers are returned: the attempt's
-      // response-quality peek may still be consuming this target's stream.
-      modelAbortSignal: targetSignal,
-      comboFirstOutput: budget.hook,
-    };
-    // Both branches of the race resolve (never reject): the inner handleSingleModel call has a
-    // .catch() that converts rejections into responses, and timeoutPromise always resolves. The
-    // outer .catch() guards the .catch() handler itself (e.g. a broken Error.prototype.message
-    // getter), which would otherwise surface as a tagged unhandledRejection.
-    let dispatched: Response;
-    try {
-      dispatched = await Promise.race([
-        handleSingleModel(b, modelStr, targetWithSignal).catch((err) => {
-          if (budget.isExpired()) {
-            // Inner call rejected because we aborted it. The synthetic 504 from timeoutPromise
-            // already won the race; resolve cleanly without leaking err.message.
-            return new Response(null, { status: 599 });
-          }
-          return errorResponse(502, err?.message ?? "Upstream model error");
-        }),
-        timeoutPromise,
-      ]).catch((raceErr) => {
-        // Defensive: should never fire — both race branches always resolve.
-        const detail = raceErr instanceof Error ? raceErr.message : String(raceErr);
-        log.error?.(
-          "COMBO",
-          `Unexpected rejection in combo timeout race for ${modelStr}: ${detail}`
-        );
-        return errorResponse(502, `Combo timeout dispatch error: ${detail}`);
-      });
-    } finally {
-      budget.settle();
+      firstTarget,
+      effectiveTimeoutMs,
+      reasoningHoldback
+    );
+
+    const parsedProvider = parseModel(modelStr).provider;
+    const targetPinnedConnection =
+      target && "connectionId" in target && Boolean(target.connectionId);
+    const parentAborted =
+      outerRequestSignal?.aborted === true || target?.modelAbortSignal?.aborted === true;
+
+    if (
+      !retryCodexAccountOnTimeout ||
+      !first.timedOut ||
+      parsedProvider !== "codex" ||
+      targetPinnedConnection ||
+      parentAborted ||
+      !firstSelectedConnectionId
+    ) {
+      return first.response;
     }
 
-    return gateFirstOutput({
-      dispatched,
+    const excluded = Array.from(
+      new Set([...(target?.excludeConnectionIds ?? []), firstSelectedConnectionId])
+    );
+    log.info(
+      "COMBO",
+      `Codex model ${modelStr} timed out on account ${firstSelectedConnectionId.slice(0, 8)} — retrying one alternate Codex account before combo fallback`
+    );
+    const retry = await runTimedAttempt(
+      b,
       modelStr,
-      target,
+      {
+        ...(target ?? {}),
+        excludeConnectionIds: excluded,
+      } as SingleModelTarget,
       effectiveTimeoutMs,
-      startedAt,
-      timeoutController,
-      signal: targetSignal,
-      resolveDeclaredTargetBudgetMs,
-      log,
-      reasoningHoldback,
-    });
+      reasoningHoldback
+    );
+    if (!retry.response.ok && retry.response.status === 599) {
+      void retry.response.body?.cancel().catch(() => {});
+      return first.response;
+    }
+    void first.response.body?.cancel().catch(() => {});
+    return retry.response;
   };
 }

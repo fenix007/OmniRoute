@@ -1482,6 +1482,8 @@ async function handleAdmittedChat(
             modelAbortSignal?: AbortSignal | null;
             fallbackAttempts?: number;
             comboFirstOutput?: SingleModelTarget["comboFirstOutput"];
+            excludeConnectionIds?: string[];
+            onConnectionSelected?: (connectionId: string) => void;
           }
       ) =>
         handleSingleModelChat(
@@ -1542,6 +1544,8 @@ async function handleAdmittedChat(
             revokedCredentialFailoverGuard,
             fallbackAttempts: target?.fallbackAttempts,
             comboFirstOutput: target?.comboFirstOutput ?? null,
+            excludeConnectionIds: target?.excludeConnectionIds,
+            onConnectionSelected: target?.onConnectionSelected,
           },
           target?.effectiveComboStrategy ?? combo.strategy,
           true
@@ -1924,6 +1928,8 @@ async function handleSingleModelChat(
     revokedCredentialFailoverGuard?: RevokedCredentialFailoverGuard | null;
     fallbackAttempts?: number;
     comboFirstOutput?: SingleModelTarget["comboFirstOutput"];
+    excludeConnectionIds?: string[];
+    onConnectionSelected?: (connectionId: string) => void;
     /** A shadow target's dispatch: the agent guard decides without recording request state. */
     trafficType?: "production" | "shadow";
     /** Carries the trusted live combo test's agent guard exemption alone, without breaker bypass. */
@@ -2067,6 +2073,8 @@ async function handleSingleModelChat(
             revokedCredentialFailoverGuard: sNetRevokedFailoverGuard,
             fallbackAttempts: target?.fallbackAttempts,
             comboFirstOutput: target?.comboFirstOutput ?? null,
+            excludeConnectionIds: target?.excludeConnectionIds,
+            onConnectionSelected: target?.onConnectionSelected,
           },
           resolvedTarget?.effectiveComboStrategy ?? redirectCombo.strategy ?? "priority",
           isStoredAutoCombo
@@ -2348,7 +2356,10 @@ async function handleSingleModelChat(
   });
 
   requestAttemptLoop: while (true) {
-    const excludedConnectionIds = new Set<string>(agy.on ? agy.attempted : []);
+    const excludedConnectionIds = new Set<string>([
+      ...(agy.on ? agy.attempted : []),
+      ...(runtimeOptions.excludeConnectionIds ?? []),
+    ]);
     // A failover-only connection is never replayed, not even by the restart below (#23766).
     for (const id of failoverOnly.connectionIds) excludedConnectionIds.add(id);
     // Empty unless revokedCredentialFailover closed accounts earlier in this request.
@@ -2642,6 +2653,7 @@ async function handleSingleModelChat(
       // Refresh on every selected credential so fallback never reports a stale plan.
       selectedConnectionPlan =
         provider === "codex" ? getCodexPlanType(credentials.providerSpecificData) : null;
+      runtimeOptions.onConnectionSelected?.(credentials.connectionId);
       const accountId = credentials.connectionId.slice(0, 8);
       const releaseOAuthSession = credentials.releaseOAuthSession ?? (() => {});
       // Undefined whenever the lease flag is off, which makes every release/hold below a no-op.
@@ -3640,6 +3652,7 @@ async function handleSingleModelChat(
                 structuredError: { code: result.errorCode, type: result.errorType },
                 upstreamErrorBody: result.upstreamErrorBody,
                 callerHeaders: clientRawRequest?.headers ?? null,
+                endpointPath: clientRawRequest?.endpoint ?? null,
               })
             )
           );

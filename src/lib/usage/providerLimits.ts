@@ -1276,15 +1276,19 @@ async function fetchLiveProviderLimitsWithOptions(
         await refreshLiveModelIds(conn.provider)
       );
 
-      // Reactive 401 recovery (on-demand/force path only): an unauthorized usage
-      // response means the access token is actually dead. Force ONE serialized
-      // re-mint and retry once. This recovers imported accounts (expiresAt=null,
-      // where the proactive needsRefresh heuristic never fires) without ever
-      // refreshing proactively from the bulk path.
-      if (options.allowRotatingRefresh && !wasRefreshed && isUsageAuthError(usageData?.message)) {
+      // Reactive 401 recovery: an unauthorized usage response means the access
+      // token is actually dead. Force ONE serialized unauthorized_recovery
+      // re-mint and retry once. Proactive refreshes stay disabled for bulk
+      // rotating providers above, so healthy tokens are never touched.
+      if (
+        (options.allowRotatingRefresh || conn.provider === "codex") &&
+        !wasRefreshed &&
+        isUsageAuthError(usageData?.message)
+      ) {
         const forced = await refreshAndUpdateCredentials(conn, {
           allowRotatingRefresh: true,
           force: true,
+          ...(conn.provider === "codex" ? { refreshReason: "unauthorized_recovery" } : {}),
         });
         if (forced.refreshed || forced.adopted) {
           codexFence = refreshedCodexFence(codexFence, conn, forced);

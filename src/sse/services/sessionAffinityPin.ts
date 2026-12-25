@@ -201,12 +201,26 @@ function getFirstInputText(body: unknown): string | null {
  * ids, oversized values and malformed JSON return null and keep the prompt
  * fallback.
  */
+function extractLegacyClaudeSessionId(userId: string): string | null {
+  const trimmed = userId.trim();
+  const uuidMatch =
+    /_session_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(trimmed);
+  if (uuidMatch) return uuidMatch[1];
+  const structuredMatch =
+    /^user_[A-Za-z0-9._:-]+_account_[A-Za-z0-9._:-]+_session_([A-Za-z0-9._:-]{1,128})$/i.exec(
+      trimmed
+    );
+  return structuredMatch ? structuredMatch[1] : null;
+}
+
 function extractClaudeCodeSessionKey(userId: unknown): string | null {
   if (typeof userId !== "string" || userId.length > SESSION_KEY_MAX_INPUT_LEN) return null;
   try {
-    return normalizeSessionKey(asRecord(JSON.parse(userId)).session_id, "claude-session");
+    const parsed = asRecord(JSON.parse(userId));
+    return normalizeSessionKey(parsed.session_id ?? parsed.sessionId, "claude-session");
   } catch {
-    return null;
+    const legacy = extractLegacyClaudeSessionId(userId);
+    return legacy ? normalizeSessionKey(legacy, "claude-session") : null;
   }
 }
 

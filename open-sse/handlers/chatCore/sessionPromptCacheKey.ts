@@ -44,7 +44,20 @@ function readHeader(headers: unknown, name: string): unknown {
   return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-/** Read direct session metadata before inspecting bounded JSON in Claude metadata.user_id. */
+/** Legacy Claude Code `metadata.user_id`: `user_<hash>_account_<uuid>_session_<uuid>`. */
+function legacyClaudeUserIdSession(userId: string): string | null {
+  const trimmed = userId.trim();
+  const uuidMatch =
+    /_session_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(trimmed);
+  if (uuidMatch) return sessionId(uuidMatch[1]);
+  const structuredMatch =
+    /^user_[A-Za-z0-9._:-]+_account_[A-Za-z0-9._:-]+_session_([A-Za-z0-9._:-]{1,128})$/i.exec(
+      trimmed
+    );
+  return structuredMatch ? sessionId(structuredMatch[1]) : null;
+}
+
+/** Read direct session metadata before inspecting bounded JSON or legacy Claude metadata.user_id. */
 function metadataSession(body?: Body): string | null {
   const metadata = body?.metadata;
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
@@ -56,12 +69,14 @@ function metadataSession(body?: Body): string | null {
   if (typeof userId !== "string" || userId.length > 8192) return null;
   try {
     const parsed: unknown = JSON.parse(userId);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const user = parsed as Body;
-    return sessionId(user.session_id) || sessionId(user.sessionId);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const user = parsed as Body;
+      return sessionId(user.session_id) || sessionId(user.sessionId);
+    }
   } catch {
-    return null;
+    // Fall through to legacy Claude Code `user_..._account_..._session_<uuid>` format.
   }
+  return legacyClaudeUserIdSession(userId);
 }
 
 /** Explicit keys win; only synthesize before any internal prefix/workspace fallback exists. */

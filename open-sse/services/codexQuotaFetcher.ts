@@ -159,6 +159,20 @@ function deleteQuotaCacheForConnection(connectionId: string): void {
   for (const key of scopedKeys) quotaCache.delete(key);
 }
 
+/** Read a fresh cached Codex quota snapshot without triggering a network fetch. */
+export function getCachedCodexQuota(
+  connectionId: string,
+  requestedModel?: string | null
+): CodexDualWindowQuota | null {
+  const entry =
+    quotaCache.get(getQuotaCacheKey(connectionId, requestedModel)) ?? quotaCache.get(connectionId);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > MAX_STALE_CACHE_MS) {
+    return null;
+  }
+  return entry.quota;
+}
+
 export function unregisterCodexConnection(connectionId: string): void {
   deleteQuotaCacheForConnection(connectionId);
   connectionRegistry.delete(connectionId);

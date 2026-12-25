@@ -60,7 +60,9 @@ async function validateCodexRefreshToken(payload: {
 }): Promise<RefreshValidation> {
   let refreshResult: unknown;
   try {
-    refreshResult = await refreshCodexToken(payload.refreshToken, undefined, null);
+    refreshResult = await refreshCodexToken(payload.refreshToken, undefined, null, {
+      skipDeadTokenCache: true,
+    });
   } catch {
     // Network/transport failure: inconclusive, do not block the import.
     return "inconclusive";

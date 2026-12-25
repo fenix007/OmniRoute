@@ -51,6 +51,7 @@ export interface ProviderConnectionLike {
 export interface CredentialRefreshOptions {
   allowRotatingRefresh?: boolean;
   force?: boolean;
+  refreshReason?: "proactive_expiry" | "unauthorized_recovery";
 }
 
 export type CredentialExecutorResolver = (provider: string) => Promise<BaseExecutor>;
@@ -115,7 +116,10 @@ function captureRefreshFence(connection: ProviderConnectionLike) {
   return capture(connection as unknown as JsonRecord, connection.id);
 }
 
-function buildRefreshCredentials(connection: ProviderConnectionLike) {
+function buildRefreshCredentials(
+  connection: ProviderConnectionLike,
+  refreshReason?: "proactive_expiry" | "unauthorized_recovery"
+) {
   return {
     connectionId: connection.id,
     accessToken: connection.accessToken,
@@ -124,6 +128,7 @@ function buildRefreshCredentials(connection: ProviderConnectionLike) {
     providerSpecificData: connection.providerSpecificData,
     copilotToken: connection.providerSpecificData?.copilotToken,
     copilotTokenExpiresAt: connection.providerSpecificData?.copilotTokenExpiresAt,
+    ...(refreshReason ? { refreshReason } : {}),
   };
 }
 
@@ -138,7 +143,10 @@ export async function refreshAndUpdateCredentialsWithResolver(
   }
   const fence = captureRefreshFence(connection);
   const executor = await resolveExecutor(connection.provider);
-  const credentials = buildRefreshCredentials(connection);
+  const credentials = buildRefreshCredentials(
+    connection,
+    opts.refreshReason ?? (opts.force && connection.provider === "codex" ? "unauthorized_recovery" : undefined)
+  );
 
   if (!opts.force && !executor.needsRefresh(credentials)) {
     return { connection, refreshed: false };

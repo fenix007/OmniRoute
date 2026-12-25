@@ -57,9 +57,23 @@ function readHeaderCaseInsensitive(
   return null;
 }
 
+/** Legacy Claude Code `metadata.user_id`: `user_<hash>_account_<uuid>_session_<uuid>`. */
+function extractLegacyClaudeUserIdSession(rawUserId: string): string | null {
+  const trimmed = rawUserId.trim();
+  const uuidMatch =
+    /_session_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(trimmed);
+  if (uuidMatch) return normalizeCodexSessionId(uuidMatch[1]);
+  const structuredMatch =
+    /^user_[A-Za-z0-9._:-]+_account_[A-Za-z0-9._:-]+_session_([A-Za-z0-9._:-]{1,128})$/i.exec(
+      trimmed
+    );
+  return structuredMatch ? normalizeCodexSessionId(structuredMatch[1]) : null;
+}
+
 /**
  * Extract a validated per-session ID from Anthropic-style `metadata`
- * (`metadata.session_id`, `metadata.sessionId`, or JSON `metadata.user_id.session_id`).
+ * (`metadata.session_id`, `metadata.sessionId`, JSON `metadata.user_id.session_id`,
+ * or legacy Claude Code `user_<hash>_account_<uuid>_session_<uuid>`).
  * Opaque account/user strings are never treated as a conversation session ID.
  */
 export function extractClaudeMetadataSessionId(body: unknown): string | null {
@@ -76,14 +90,16 @@ export function extractClaudeMetadataSessionId(body: unknown): string | null {
     return null;
   }
   const trimmed = rawUserId.trim();
-  if (!trimmed.startsWith("{")) return null;
-  try {
-    const parsed = asRecord(JSON.parse(trimmed));
-    if (!parsed) return null;
-    return normalizeCodexSessionId(parsed.session_id) || normalizeCodexSessionId(parsed.sessionId);
-  } catch {
-    return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = asRecord(JSON.parse(trimmed));
+      if (!parsed) return null;
+      return normalizeCodexSessionId(parsed.session_id) || normalizeCodexSessionId(parsed.sessionId);
+    } catch {
+      return null;
+    }
   }
+  return extractLegacyClaudeUserIdSession(trimmed);
 }
 
 /**

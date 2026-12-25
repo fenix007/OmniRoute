@@ -65,7 +65,10 @@ import {
 import { getAntigravityClientProfile } from "./antigravityClientProfile.ts";
 import { createAntigravityCliFetch } from "../utils/antigravityGoFetch.ts";
 import { persistDiscoveredAntigravityProjectId } from "./antigravityProjectPersist.ts";
-import { refreshCodexToken } from "./tokenRefresh/providers/codex.ts";
+import {
+  refreshCodexToken,
+  _clearRejectedCodexRefreshTokens,
+} from "./tokenRefresh/providers/codex.ts";
 import { refreshChatGptToken } from "./tokenRefresh/providers/chatgpt.ts";
 import { refreshCursorToken } from "./tokenRefresh/providers/cursor.ts";
 import { refreshOpenferenceToken } from "./tokenRefresh/providers/openference.ts";
@@ -87,6 +90,7 @@ export {
   refreshClaudeOAuthToken,
   refreshGoogleToken,
   refreshCodexToken,
+  _clearRejectedCodexRefreshTokens,
   refreshCursorToken,
   refreshOpenferenceToken,
   refreshRenderhourToken,
@@ -477,7 +481,14 @@ async function _getAccessTokenInternal(provider, credentials, log, proxyConfig: 
       return await refreshClaudeOAuthToken(credentials.refreshToken, log, proxyConfig);
 
     case "codex":
-      return await refreshCodexToken(credentials.refreshToken, log, proxyConfig);
+      return await refreshCodexToken(credentials.refreshToken, log, proxyConfig, {
+        refreshReason:
+          credentials?.refreshReason === "unauthorized_recovery"
+            ? "unauthorized_recovery"
+            : credentials?.refreshReason === "proactive_expiry"
+              ? "proactive_expiry"
+              : undefined,
+      });
 
     case "chatgpt":
       return await refreshChatGptToken(credentials, proxyConfig);

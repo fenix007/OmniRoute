@@ -329,6 +329,9 @@ import {
 
 import { pickPreferredConnection } from "./connectionPreference";
 import { orderConnectionsForSelection } from "./connectionSelectionOrder.ts";
+import { selectCodexDeadlineConnection } from "./codexQuotaDeadlineRouting";
+import { recordCodexOverloadCooldownMs } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
+import { getResponsesSubpath } from "@omniroute/open-sse/executors/codex/responsesSubpath.ts";
 
 type JsonRecord = Record<string, unknown>;
 interface RecoverableConnectionState {
@@ -2486,6 +2489,24 @@ export async function getProviderCredentials(
     // (fill-first: the first eligible account by priority); spreading strategies keep LRU.
     const pickNewSessionPin = (pool: ProviderConnectionView[]) => {
       const open = skipFullAccounts(provider, pool, providerDefaultConcurrency);
+      if (strategy === "quota-deadline" && resolvedId === "codex") {
+        const picked = selectCodexDeadlineConnection(
+          open.map((candidate) => ({
+            id: candidate.id,
+            priority: candidate.priority || 999,
+            lastUsedAt: candidate.lastUsedAt ?? null,
+            providerSpecificData: (candidate.providerSpecificData as Record<string, unknown>) || {},
+          }))
+        );
+        if (picked) {
+          log.info(
+            "AUTH",
+            `codex quota-deadline (new-pin): selected ${picked.connection.id.slice(0, 8)}... weight=${picked.score.weight.toFixed(2)} health=${picked.score.healthFactor.toFixed(2)} source=${picked.score.weightSource} weeklyKnown=${picked.score.weeklyKnown} deadline=${picked.score.deadlineAt ?? "none"}`
+          );
+          return open.find((candidate) => candidate.id === picked.connection.id);
+        }
+        return undefined;
+      }
       if (startsNewSessionsOnLru(strategy)) return [...open].sort(compareLruConnections)[0];
       return strategy === "cost-optimized" ? pickLowestPriority(open) : open[0];
     };
@@ -2674,6 +2695,29 @@ export async function getProviderCredentials(
       const commit = planLastUsedCommit(connection, connectionsRaw, 1);
       if (options.lease) commitSelectionSideEffects = commit;
       else await commit();
+    } else if (strategy === "quota-deadline" && resolvedId === "codex") {
+      const picked = selectCodexDeadlineConnection(
+        orderedConnections.map((candidate) => ({
+          id: candidate.id,
+          priority: candidate.priority || 999,
+          lastUsedAt: candidate.lastUsedAt ?? null,
+          providerSpecificData: (candidate.providerSpecificData as Record<string, unknown>) || {},
+        }))
+      );
+      if (picked) {
+        connection =
+          orderedConnections.find((candidate) => candidate.id === picked.connection.id) ||
+          orderedConnections[0];
+        log.info(
+          "AUTH",
+          `codex quota-deadline: selected ${connection.id.slice(0, 8)}... weight=${picked.score.weight.toFixed(2)} health=${picked.score.healthFactor.toFixed(2)} source=${picked.score.weightSource} weeklyKnown=${picked.score.weeklyKnown} deadline=${picked.score.deadlineAt ?? "none"}`
+        );
+      } else {
+        connection = pickByLastUsed(orderedConnections);
+      }
+      const commit = planLastUsedCommit(connection, connectionsRaw, 1);
+      if (options.lease) commitSelectionSideEffects = commit;
+      else await commit();
     } else if (strategy === "cost-optimized") {
       // Cost Optimized: sort by priority ascending (lower = cheaper/preferred)
       // Future: can be enhanced with actual cost data per provider
@@ -2699,8 +2743,9 @@ export async function getProviderCredentials(
     // deadline order: there the account to spend is chosen on purpose, and spreading moved
     // every parallel conversation onto the account with the later deadline.
     const keepDeadlinePick =
-      strategy === "expiry-first" &&
-      isExpiryFirstDeadlineOrder({ ...(settings as object), ...providerOverride });
+      strategy === "quota-deadline" ||
+      (strategy === "expiry-first" &&
+        isExpiryFirstDeadlineOrder({ ...(settings as object), ...providerOverride }));
     if (
       options.reserveOAuthSession === true &&
       connection?.authType === "oauth" &&
@@ -3248,6 +3293,8 @@ export async function markAccountUnavailable(
     upstreamErrorBody?: unknown;
     /** The caller's request headers (clientRawRequest.headers), not the upstream response's. */
     callerHeaders?: Record<string, string> | null;
+    /** Inbound endpoint path (e.g. `/v1/responses/compact`) for endpoint-scoped 404 guards. */
+    endpointPath?: string | null;
   } = {}
 ) {
   if (provider === "muse-code" && isMusePolicyRefusal(status, errorText)) {
@@ -3302,6 +3349,20 @@ export async function markAccountUnavailable(
 
     const resourceBypass = getResource404Bypass(status, errorText, connectionId, log);
     if (resourceBypass) return resourceBypass;
+
+    // Codex /responses/compact endpoint 404 is endpoint unavailability, not an account failure:
+    // never cool down or cascade-lock sibling Codex accounts.
+    if (
+      provider === "codex" &&
+      status === 404 &&
+      getResponsesSubpath(options.endpointPath)?.toLowerCase() === "/compact"
+    ) {
+      log.info(
+        "AUTH",
+        `${connectionId.slice(0, 8)} codex /responses/compact 404 — skipping account/model cooldown`
+      );
+      return { shouldFallback: false, cooldownMs: 0 };
+    }
 
     // The upstream rejected the SHAPE of this request (schema / unsupported argument),
     // not the account. Cooling the connection down would fail every other client routed
@@ -4278,7 +4339,20 @@ export async function markAccountUnavailable(
       resolvedCooldownMs,
       baseCooldownMs: effectiveProviderProfile?.baseCooldownMs,
     });
-    const cooldownMs = oauthAuthCooldownMs ?? resolvedCooldownMs;
+    const baseCooldownMs = oauthAuthCooldownMs ?? resolvedCooldownMs;
+    const overloadCooldownMs =
+      terminalStatus || disableCooling
+        ? 0
+        : recordCodexOverloadCooldownMs(
+            provider,
+            connectionId,
+            status,
+            errorText,
+            Date.now(),
+            options.structuredError?.code,
+            options.structuredError?.type
+          );
+    const cooldownMs = Math.max(baseCooldownMs, overloadCooldownMs);
 
     // An explicit capacity failure is not evidence that this account's other
     // model endpoints are unavailable. Keep the existing transient duration,

@@ -63,6 +63,7 @@ export const ACCOUNT_FALLBACK_STRATEGY_VALUES = [
   "least-used",
   "cost-optimized",
   "expiry-first",
+  "quota-deadline",
   "strict-random",
 ] as const;
 

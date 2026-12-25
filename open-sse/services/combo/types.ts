@@ -59,32 +59,39 @@ export type ComboLogger = {
   debug: (...args: unknown[]) => void;
 };
 
-export type SingleModelTarget =
-  | (ResolvedComboTarget & {
-      allowRateLimitedConnection?: boolean;
-      /**
-       * Same-model retry on the LAST combo target: credential selection must not
-       * refuse the connection because the first failure locked this model.
-       */
-      allowModelLockedConnection?: boolean;
-      effectiveComboStrategy?: string | null;
-      modelAbortSignal?: AbortSignal | null;
-      /** True when this target was selected via context-cache session pinning. */
-      modelPinned?: boolean;
-      /** Prior combo legs already attempted before this dispatch (#12339). */
-      fallbackAttempts?: number;
-      /** Prefer a sibling after a pre-content empty turn; never widens target pins. */
-      emptyTurnConnectionId?: string | null;
-      /** Set by targetTimeoutRunner.ts; a non-streamed dispatch reports first output here. */
-      comboFirstOutput?: ComboFirstOutputHook | null;
-      /** Ask the target runner to hold reasoning back until the first answer (consumed there). */
-      reasoningHoldback?: ReasoningHoldbackRequest;
-    })
-  | {
-      modelAbortSignal: AbortSignal;
-      fallbackAttempts?: number;
-      comboFirstOutput?: ComboFirstOutputHook | null;
-    };
+export type ComboAccountSelection = {
+  excludeConnectionIds?: string[];
+  onConnectionSelected?: (connectionId: string) => void;
+};
+
+export type SingleModelTarget = ComboAccountSelection &
+  (
+    | (ResolvedComboTarget & {
+        allowRateLimitedConnection?: boolean;
+        /**
+         * Same-model retry on the LAST combo target: credential selection must not
+         * refuse the connection because the first failure locked this model.
+         */
+        allowModelLockedConnection?: boolean;
+        effectiveComboStrategy?: string | null;
+        modelAbortSignal?: AbortSignal | null;
+        /** True when this target was selected via context-cache session pinning. */
+        modelPinned?: boolean;
+        /** Prior combo legs already attempted before this dispatch (#12339). */
+        fallbackAttempts?: number;
+        /** Prefer a sibling after a pre-content empty turn; never widens target pins. */
+        emptyTurnConnectionId?: string | null;
+        /** Set by targetTimeoutRunner.ts; a non-streamed dispatch reports first output here. */
+        comboFirstOutput?: ComboFirstOutputHook | null;
+        /** Ask the target runner to hold reasoning back until the first answer (consumed there). */
+        reasoningHoldback?: ReasoningHoldbackRequest;
+      })
+    | {
+        modelAbortSignal: AbortSignal;
+        fallbackAttempts?: number;
+        comboFirstOutput?: ComboFirstOutputHook | null;
+      }
+  );
 
 export type HandleSingleModel = (
   body: Record<string, unknown>,

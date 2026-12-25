@@ -946,6 +946,8 @@ async function handleComboChatInner({
   const handleSingleModelWithTimeout = buildTargetTimeoutRunner({
     handleSingleModel: guardedHandleSingleModel,
     comboTargetTimeoutMs,
+    retryCodexAccountOnTimeout: config.retryCodexAccountOnTimeout === true,
+    signal,
     resolveTargetTimeoutMs: (target) =>
       resolveTargetTimeoutMsForTarget(
         config,
