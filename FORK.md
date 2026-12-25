@@ -1,0 +1,51 @@
+# fenix007/OmniRoute — `stable-v3.8.56` Fork
+
+Frozen distribution maintained for `ai-router` production (`ghcr.io/fenix007/omniroute`).
+Upstream images (`diegosouzapw/omniroute`, `cheaperinference/omniroute`) must never be deployed directly in production.
+
+## Base Coordinates & Branches
+
+| Ref / Artifact | Exact SHA / Tag | Notes |
+| --- | --- | --- |
+| **Upstream immutable tag** | `v3.8.56` (`dcb2fac2d1ddf7b9e3258e775c689906ffb22d6e`) | Official release on `cheaper-inference/OmniRoute` |
+| **Peeled release commit (`main`)** | `1644dcc888f310047d4938f003ea535579475485` | Canonical fork base for `stable-v3.8.56` |
+| **Verified Tree SHA** | `5a7cfcce209b7251d3b0b00baaccb6d1123c638e` | 100% identical to `release/v3.8.56@5872f8b33e16f835b4b333595404c2b383ae46a9` |
+| **Archived v3.8.48 fork** | `archive/stable-v3.8.48` (`93423719258daa642ac6d360c7f55ba78562d663`) | Frozen `v3.8.48` + 232 commits |
+| **Release tags** | `3.8.56-fork.N` + immutable `sha-<short>@sha256:<digest>` | Never `v*`, so inherited upstream release workflows stay inactive |
+
+## Path-Level Audit: Category A & C Modules Already Absorbed by `v3.8.56` (DROPPED)
+
+The following `archive/stable-v3.8.48` patches were verified path-by-path against `1644dcc888` and are already present natively in upstream `v3.8.56` (no port required):
+
+| Previous Fork Patch / Area | Verified Upstream `v3.8.56` Implementation | Disposition |
+| --- | --- | --- |
+| SQLite retention `mcp_tool_audit` / `a2a_task_events` (`e1a3a2e0e`, `ai-router2-6a2y`) | `src/lib/db/cleanup.ts:294,352` and `src/lib/compliance/index.ts:726` both use `column: "created_at"` | **DROP (absorbed)** |
+| V8 heap retention & `chatBodyAdmission` (`3ccfa0eb7`) | `open-sse/utils/heapPressure.ts`, `open-sse/utils/localPressureResponse.ts`, `src/shared/middleware/withChatAdmission.ts`, `src/app/api/v1/{messages,responses}/route.ts`, `open-sse/services/accountFallback.ts:467-506` (`isContextOverflowText`) | **DROP (absorbed; verify interaction with T1.2 preflight)** |
+| Claude deferred MCP tools (`46a1f6577`), PDF document blocks (`440e84566`), empty tool args (`23370346d`), `uniqueItems` strip (`98f34ea03`) | `open-sse/translator/helpers/claudeDeferredTools.ts`, `open-sse/translator/request/openai-responses.ts:91,548` (`input_file`), `open-sse/translator/response/claude-to-openai.ts:238-244`, `open-sse/translator/helpers/schemaValueShapes.ts:34,213` | **DROP (absorbed)** |
+| Gemini tool-result ordering & tilde schema stripping (`07f5ef99d`, `5b1cd4c4c`) | `open-sse/translator/request/openai-to-gemini.ts:743-812`, `open-sse/translator/helpers/geminiHelper.ts:721` | **DROP (absorbed; verify developer instructions & digit-leading tool names in T1.3b)** |
+| xAI OAuth PKCE & live model discovery (`29259ed2b`, `03e702a6b`) | `src/lib/oauth/providers/xai-oauth.ts`, `XAI_OAUTH_LIVE_MODEL_DISCOVERY` | **DROP (absorbed; verify weekly quota display in T1.3b)** |
+| OpenCode Go protocol & official usage API (`67a9c3ea9`, `7f414e5e0`) | `open-sse/executors/opencode.ts`, `open-sse/services/opencodeQuotaFetcher.ts`, `#22460` | **DROP base; verify GPT Responses `temperature` strip in T1.3b** |
+| Codex `/v1/responses/compact` (`ai-router2-u7kl`) | `src/app/api/v1/responses/[...path]/route.ts:52` native passthrough | **VERIFY in T1.3a** |
+| Already merged Cat D PRs | `#23829`, `#23854` (`#23894`), `#23781`, `#23779`, `#23772` (`#23768`), `#23774`, `#23813`, partial `#23853` (`#23890`) | **DROP (in `v3.8.56`)** |
+| Backports from 3.8.49–3.8.50, GPT-6/6.1/6.2/6.3 base catalog, SSE tail/keepalive base, boot cleanup, intermediate identity bumps | Native in `v3.8.56` | **DROP (absorbed)** |
+
+## Retained Fork Patch Set & Task Mapping (`T1.2`–`T1.5`)
+
+| Workstream | Module / Patch | Source (`archive/stable-v3.8.48` or Upstream PR) | Status |
+| --- | --- | --- | --- |
+| **T1.2** | C1: `GET/HEAD /api/auth/dashboard-access` over `isDashboardSessionAuthenticated` → `204`/`401` | `214e687391` | Planned |
+| **T1.2** | C3: `GET /api/usage/[connectionId]/codex-reset-credits` shim + `expectedCreditExpiresAt` (`409 credit_changed`) + backoff on `POST /api/usage/codex-reset-credit` | `21c7de476e`, `0105b6f678`, `08f82715e8` | Planned |
+| **T1.2** | C4: `umask 0027` in `scripts/check-permissions.sh` (right after `set -e`, before `exec "$@"`) | Fork security invariant | Planned |
+| **T1.2** | Two-stage context-window preflight + advisory context limits (audited against `chatBodyAdmission.ts` & `#20432`) | `fdb94e0d5`, `4194ed923` | Planned |
+| **T1.2** | `OMNIROUTE_MODELS_CATALOG_ALLOWLIST` + `OMNIROUTE_MODELS_CATALOG_DISABLE_AUTO` (prod uses `codex,combo,kiro`) | `f506c144b` | Planned |
+| **T1.2** | Fork build & version infra (`.github/workflows/fork-image-fenix007.yml`, `forkVersionCheck.ts`, sidebar badge, `FORK.md`) | `deb497e64`..`e8d831fd4` | Planned |
+| **T1.3a** | Codex `unauthorized_recovery` refresh contract + dead-token cache + probe recovery (audited against `238_codex_connection_fences.sql` & `#21226`) | `82cd74def` | Planned |
+| **T1.3a** | Codex `quota-deadline` account strategy (actively used in prod `providerStrategies.codex`) + throttled steering + per-attempt latency | `d5e638b40`..`60afe7c64` | Planned |
+| **T1.3a** | Codex overload quarantine escalation + pre-output SSE retry + `retryCodexAccountOnTimeout` + legacy `_session_<uuid>` / `principalId` (`ai-router2-734i`) + `/responses/compact` verification (`ai-router2-u7kl`) | `ed2aa1ddb`, `724f88d22`, `de55a10ff`, `1df74370b`, `0a5f7f423` | Planned |
+| **T1.3b** | SaluteSpeech STT (batch + live gRPC + isolated signing secret) & Inference.sh OmniVoice TTS (prod has `inference-sh: active=1`) | `397aedfa4`, `8c0c32482`, `d4d86b148`, `b48742901` | Planned |
+| **T1.3b** | Kiro JSON contract (`response_format`, code-fence strip, schema keywords, long tool docs, 429 RPM backoff) | `7a0f711d0`, `3c7b6123d`, `fe26399d1`, `6f81a08cc`, `f19e5cf47`, `08f82715e8` | Planned |
+| **T1.3b** | Confirmed Cat C provider deltas: Perplexity Web (`pplx-deep-research`, sources/citations, threads, `fraud_authwall`, 5m budget, quota-aware selection — prod has 5 active), OpenCode Go GPT Responses `temperature` strip, xAI OAuth weekly credits, Codex `gpt-5.5` forward (`bdm-combo` uses `codex/gpt-5.5`), Antigravity `TOS_VIOLATION_CONTACT_SUPPORT`, `callLogEffort`, `OMNIROUTE_STREAM_DEFAULT_MODE` | `64045e4c6`..`d56a63bc8`, `ae37b4622`, `d42961c02`, `f9c34026a`, `266c6c0f1`, `529728f85`, `5b83791f9`, `25dd63bda` | Planned |
+| **T1.3b** | Server-controlled client identity pins: Codex `0.180.0`, Claude Code `2.1.358`, Kiro IDE `1.7.76` | `9342371925` | Planned |
+| **T1.3c** | Mandatory PR `#24068` (SSE error-after-text in non-stream, `ai-router2-432h`) + triaged conditional PRs (`#22853`, `#23780`, `#23060`, `#24071`, `#24081`); `#24083` N/A (0 Claude Pro OAuth connections in prod audit `T0.6a`); `#24080` deferred | Upstream PR triage | Planned |
+| **T1.4a–e** | Authoritative VIBE-87 `/api/anon/v1/**` security boundary: 8 exact `next.config.mjs` rewrites (no `:path*`), `api/anon/[...denied]`, `classify.ts`, 9-case parity, local-only `count_tokens`, all-branches `embeddings`, Bifrost `nativeOnly=true` (`#24076`) & hard relay deny (`#24082`), guard-exception fail-closed, semantic cache/idempotency/replay OFF (critical: prod has `semanticCacheEnabled=true`), bounded SSE (`512c / 256 KiB`), log sinks, `#21038` + РФ `customPatterns` + `#23569` + `#23850` | VIBE-87 / PRD v9 §3 | Planned |
+| **T1.5** | Offline CI PR `#24101`, full Linux CI, container `umask 0027` + `0640` WAL/SHM/`call_logs` gate, publish immutable `ghcr.io/fenix007/omniroute:sha-<commit>@sha256:<digest>` (`3.8.56-fork.1`) | Exit Gate | Planned |
