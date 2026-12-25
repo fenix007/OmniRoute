@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+umask 0027
 
 # ── Memory limit override ──────────────────────────────────────────────
 # If OMNIROUTE_MEMORY_MB is set, build NODE_OPTIONS dynamically so the

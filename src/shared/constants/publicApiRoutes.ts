@@ -97,7 +97,11 @@ const PUBLIC_READONLY_CORS_API_ROUTES = [
 // indistinguishable from a wrong key or a missing route. It stays in its own set (rather than
 // joining PUBLIC_READONLY_CORS_API_ROUTES) so it keeps classifying as `public_prefix`: moving it
 // would silently widen CORS on it.
-const PUBLIC_READONLY_API_ROUTES_EXACT = new Set(["/api/health"]);
+//
+// `/api/auth/dashboard-access` is the nginx `auth_request` subrequest endpoint; it enforces
+// strict cookie-only `isDashboardSessionAuthenticated` inside the route handler (`204`/`401`)
+// and must never inherit management Bearer-key or loopback bypasses.
+const PUBLIC_READONLY_API_ROUTES_EXACT = new Set(["/api/health", "/api/auth/dashboard-access"]);
 
 const PUBLIC_READONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
