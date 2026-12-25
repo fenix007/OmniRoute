@@ -29,7 +29,7 @@ import {
 // ── small tables — full snapshot ─────────────────────────────────────────────
 
 describe("migrationRunner/constants — exact small-table snapshots", () => {
-  it("LEGACY_VERSION_SLOT_MIGRATIONS is the 24-entry list, in order", () => {
+  it("LEGACY_VERSION_SLOT_MIGRATIONS is the 27-entry list, in order", () => {
     assert.deepEqual(
       LEGACY_VERSION_SLOT_MIGRATIONS.map((m) => `${m.version}:${m.name}`),
       [
@@ -46,6 +46,9 @@ describe("migrationRunner/constants — exact small-table snapshots", () => {
         "124:quota_allocation_lending_percent",
         "134:quota_allocation_lending",
         "135:quota_allocation_lending_percent",
+        "134:usage_history_session_routing",
+        "135:xp_audit_log_action_index",
+        "136:xp_action_counts",
         "140:ccr_blocks",
         "141:api_key_cache_default_mode",
         "142:connection_runtime_state",

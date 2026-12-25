@@ -858,6 +858,15 @@ export const LEGACY_VERSION_SLOT_MIGRATIONS = [
   { version: "124", name: "quota_allocation_lending_percent" },
   { version: "134", name: "quota_allocation_lending" },
   { version: "135", name: "quota_allocation_lending_percent" },
+  // Fork archive/stable-v3.8.48 carried session-routing and XP counter/index
+  // migrations at 134/135/136 before v3.8.56 assigned those slots to
+  // proxy_logs_egress_ip, migrate_model_capability_max_token, and
+  // radar_cache_settings. Rehome the legacy ledger rows so canonical 134/135/136
+  // run cleanly (preventing 163_radar_feed_cache_generated_at from crashing with
+  // "no such table: radar_feed_cache"). 176_xp_action_counts is idempotent.
+  { version: "134", name: "usage_history_session_routing" },
+  { version: "135", name: "xp_audit_log_action_index" },
+  { version: "136", name: "xp_action_counts" },
   // A renumbering shifted 140-143 in pairs, leaving the ledger holding the old
   // arrangement: ccr_blocks at 139 and 140, api_key_cache_default_mode at 141
   // and 143. In each pair exactly one row still matches a file (ccr_blocks at
