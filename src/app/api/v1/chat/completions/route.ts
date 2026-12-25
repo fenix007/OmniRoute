@@ -71,6 +71,11 @@ import { dispatchToBifrost } from "@/shared/services/bifrost/bifrostClient";
 import { gateBifrostFastPath } from "@/shared/services/bifrost/bifrostFastPathGate";
 
 import { buildInjectionBlockedBody } from "@/lib/guardrails/injectionBlockedResponse";
+import {
+  STANDARD_GUARDRAIL_POLICY,
+  runWithRequestGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
 
 let initPromise = null;
 
@@ -131,7 +136,7 @@ export async function OPTIONS() {
   return handleCorsOptions();
 }
 
-export async function POST(request) {
+async function postHandler(request: any) {
   await ensureInitialized();
 
   // Defense-in-depth: the authz proxy (src/proxy.ts) is the primary gate, but
@@ -490,4 +495,17 @@ export async function POST(request) {
     admission.lease?.release();
     throw error;
   }
+}
+
+export async function handleChatCompletionsPost(
+  request: any,
+  options?: { guardrailPolicy?: RequestGuardrailPolicy }
+): Promise<Response> {
+  return runWithRequestGuardrailPolicy(options?.guardrailPolicy ?? STANDARD_GUARDRAIL_POLICY, () =>
+    postHandler(request)
+  );
+}
+
+export async function POST(request: any) {
+  return handleChatCompletionsPost(request);
 }

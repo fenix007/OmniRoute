@@ -15,6 +15,11 @@ import { createEmbeddingResponse, type EmbeddingHandlerOptions } from "@/lib/emb
 import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
 import { withInjectionGuard } from "@/middleware/promptInjectionGuard";
 import { getSpecialtyModelsResponse } from "@/app/api/v1/_shared/specialtyCatalog";
+import {
+  STANDARD_GUARDRAIL_POLICY,
+  runWithRequestGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
 
 export const dynamic = "force-dynamic";
 
@@ -98,4 +103,16 @@ async function postHandler(request, _context) {
   });
 }
 
-export const POST = withInjectionGuard(postHandler);
+const guardedPost = withInjectionGuard(postHandler);
+
+export async function handleEmbeddingsPost(
+  request: any,
+  context?: any,
+  options?: { guardrailPolicy?: RequestGuardrailPolicy }
+): Promise<Response> {
+  return runWithRequestGuardrailPolicy(options?.guardrailPolicy ?? STANDARD_GUARDRAIL_POLICY, () =>
+    guardedPost(request, context)
+  );
+}
+
+export const POST = (request: any, context?: any) => handleEmbeddingsPost(request, context);

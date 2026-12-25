@@ -16,6 +16,12 @@ import { isCredentialDiagnosticSentinel } from "@/sse/services/credentialSentine
 import { safeResolveProxy } from "@/sse/handlers/chatHelpers";
 import * as log from "@/sse/utils/logger";
 import { isInputTokenCountPlausible } from "@omniroute/open-sse/utils/usageTracking.ts";
+import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
+import {
+  STANDARD_GUARDRAIL_POLICY,
+  runWithRequestGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
 
 /**
  * Handle CORS preflight
@@ -28,7 +34,10 @@ export async function OPTIONS() {
  * POST /v1/messages/count_tokens - Hybrid token count response.
  * Uses real provider-side count when supported, falling back to estimation.
  */
-export async function POST(request) {
+async function postHandler(request: any) {
+  const authRejection = await enforceClientApiRouteAuth(request);
+  if (authRejection) return authRejection;
+
   const rawBody = await readRouteJsonBody(request, (tooLarge) =>
     tooLarge
       ? new Response(JSON.stringify({ error: "Request body too large" }), {
@@ -149,6 +158,19 @@ export async function POST(request) {
     );
     return estimated;
   }
+}
+
+export async function handleCountTokensPost(
+  request: any,
+  options?: { guardrailPolicy?: RequestGuardrailPolicy }
+): Promise<Response> {
+  return runWithRequestGuardrailPolicy(options?.guardrailPolicy ?? STANDARD_GUARDRAIL_POLICY, () =>
+    postHandler(request)
+  );
+}
+
+export async function POST(request: any) {
+  return handleCountTokensPost(request);
 }
 
 function safeStringify(value) {

@@ -1,3 +1,5 @@
+import type { RequestGuardrailPolicy } from "./anonPolicy";
+
 export interface GuardrailLog {
   debug?: (tag: string, message: string, meta?: Record<string, unknown>) => void;
   info?: (tag: string, message: string, meta?: Record<string, unknown>) => void;
@@ -9,6 +11,7 @@ export interface GuardrailContext {
   apiKeyInfo?: Record<string, unknown> | null;
   disabledGuardrails?: string[] | null;
   endpoint?: string | null;
+  guardrailPolicy?: RequestGuardrailPolicy | null;
   headers?: Headers | Record<string, unknown> | null;
   log?: GuardrailLog | Console | null;
   method?: string | null;

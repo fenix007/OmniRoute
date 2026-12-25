@@ -34,8 +34,10 @@ void import("./lib/db/readCache")
  */
 function answerNamesBuild(response: Response): boolean {
   const { headers } = response;
-  // Set by NextResponse.next(): the request goes on to its route.
-  if (headers.get("x-middleware-next") !== "1") return false;
+  // Set by NextResponse.next() or NextResponse.rewrite(): the request goes on to its route.
+  if (headers.get("x-middleware-next") !== "1" && !headers.has("x-middleware-rewrite")) {
+    return false;
+  }
   if (headers.get(AUTHZ_HEADER_ROUTE_CLASS) !== "CLIENT_API") return false;
   // The subject the pipeline stamped on the request it forwards, never the one the caller sent.
   const subjectKind = headers.get(`x-middleware-request-${AUTHZ_HEADER_AUTH_KIND}`);
@@ -76,6 +78,8 @@ export const config = {
     "/home",
     "/home/:path*",
     "/api/:path*",
+    "/:anonseg([aA][nN][oO][nN])/:path*",
+    "/:anonseg([aA][nN][oO][nN])",
     "/:v1seg([vV]1)/:path*",
     "/:v1seg([vV]1)",
     "/:v1betaseg([vV]1[bB][eE][tT][aA])/:path*",

@@ -9,6 +9,11 @@ import { resolveResponsesApiModel } from "@/app/api/internal/codex-responses-ws/
 import { getModelInfo, getComboForModel } from "@/sse/services/model";
 import { generateRequestId } from "@/shared/utils/requestId";
 import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
+import {
+  STANDARD_GUARDRAIL_POLICY,
+  runWithRequestGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
 import { resolveIncomingCorrelationId } from "@/shared/utils/correlationPreserve.ts";
 import {
   admitChatRequest,
@@ -324,4 +329,13 @@ async function postHandler(request: any) {
   }
 }
 
-export const POST = postHandler;
+export async function handleResponsesPost(
+  request: any,
+  options?: { guardrailPolicy?: RequestGuardrailPolicy }
+): Promise<Response> {
+  return runWithRequestGuardrailPolicy(options?.guardrailPolicy ?? STANDARD_GUARDRAIL_POLICY, () =>
+    postHandler(request)
+  );
+}
+
+export const POST = (request: any) => handleResponsesPost(request);

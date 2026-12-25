@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createResponsesWsProxy } from "./responses-ws-proxy.mjs";
 import { ensurePeerStampToken, wrapRequestListenerWithPeerStamp } from "./peer-stamp.mjs";
 import { maybeHandleWebdav, WEBDAV_PREFIX } from "./webdav-handler.mjs";
+import { wrapRequestListenerWithAnonPathGuard } from "./anon-path-guard.mjs";
 import methodGuard from "./http-method-guard.cjs";
 import headResponseGuard from "./head-response-guard.cjs";
 import h2cUpgradeGuard from "./h2c-upgrade-guard.cjs";
@@ -295,7 +296,9 @@ http.createServer = function createServerWithResponsesWs(...args) {
     // HEAD request regardless of which inner layer ends up handling it (#6400).
     args[lastFnIdx] = wrapRequestListenerWithHeadResponseGuard(
       wrapRequestListenerWithMethodGuard(
-        wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(args[lastFnIdx]))
+        wrapRequestListenerWithAnonPathGuard(
+          wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(args[lastFnIdx]))
+        )
       )
     );
   }
@@ -348,7 +351,9 @@ http.createServer = function createServerWithResponsesWs(...args) {
         eventName,
         wrapRequestListenerWithHeadResponseGuard(
           wrapRequestListenerWithMethodGuard(
-            wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(listener))
+            wrapRequestListenerWithAnonPathGuard(
+              wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(listener))
+            )
           )
         )
       );
@@ -365,7 +370,9 @@ http.createServer = function createServerWithResponsesWs(...args) {
         eventName,
         wrapRequestListenerWithHeadResponseGuard(
           wrapRequestListenerWithMethodGuard(
-            wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(listener))
+            wrapRequestListenerWithAnonPathGuard(
+              wrapRequestListenerWithWebdav(wrapRequestListenerWithPeerStamp(listener))
+            )
           )
         )
       );

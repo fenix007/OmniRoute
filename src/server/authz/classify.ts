@@ -2,6 +2,7 @@ import {
   isPublicApiRoute,
   isPublicReadonlyCorsRoute,
 } from "../../shared/constants/publicApiRoutes";
+import { inspectAnonPath } from "../../lib/guardrails/anonPolicy";
 import type { ClassificationReason, RouteClassification } from "./types";
 
 const ALIAS_PREFIXES: ReadonlyArray<{
@@ -76,6 +77,31 @@ function normalizePathname(rawPath: string): { path: string; reason?: Classifica
 }
 
 export function classifyRoute(rawPath: string, method: string = "GET"): RouteClassification {
+  // Authoritative /anon/** classification runs BEFORE any /v1 or alias logic so no
+  // non-allowlisted or traversal /anon path can ever fall through to /api/v1/*.
+  const anon = inspectAnonPath(rawPath);
+  if (anon.kind === "allowed") {
+    return {
+      routeClass: "CLIENT_API",
+      reason: "client_api_anon",
+      normalizedPath: anon.canonicalApiPath,
+    };
+  }
+  if (anon.kind === "invalid_traversal") {
+    return {
+      routeClass: "CLIENT_API",
+      reason: "anon_invalid_path",
+      normalizedPath: "/api/anon/__invalid__",
+    };
+  }
+  if (anon.kind === "denied") {
+    return {
+      routeClass: "CLIENT_API",
+      reason: "anon_denied",
+      normalizedPath: "/api/anon/__denied__",
+    };
+  }
+
   const { path: normalizedPath, reason: aliasReason } = normalizePathname(rawPath);
 
   if (normalizedPath === "/" || normalizedPath === "") {

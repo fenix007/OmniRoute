@@ -8,6 +8,11 @@ import { requireJsonContentType } from "@/shared/middleware/requireJsonContentTy
 import { enforceClientApiRouteAuth } from "@/shared/utils/clientApiRouteAuth";
 import { toAnthropicErrorResponse } from "@/shared/utils/anthropicErrorEnvelope";
 import {
+  STANDARD_GUARDRAIL_POLICY,
+  runWithRequestGuardrailPolicy,
+  type RequestGuardrailPolicy,
+} from "@/lib/guardrails/anonPolicy";
+import {
   withEarlyStreamKeepalive,
   ANTHROPIC_PING_FRAME,
 } from "@omniroute/open-sse/utils/earlyStreamKeepalive";
@@ -278,5 +283,16 @@ const guardedPost = withChatAdmission(withInjectionGuard(postHandler, { logger: 
 // rejections made before the handler runs (Content-Type 415, auth, injection guard,
 // admission). Only error statuses are read: a 200 committed by the JSON or stream
 // keepalive passes through unread and keeps flowing.
+export async function handleMessagesPost(
+  request: Request,
+  context?: unknown,
+  options?: { guardrailPolicy?: RequestGuardrailPolicy }
+): Promise<Response> {
+  return runWithRequestGuardrailPolicy(
+    options?.guardrailPolicy ?? STANDARD_GUARDRAIL_POLICY,
+    async () => toAnthropicErrorResponse(await guardedPost(request, context))
+  );
+}
+
 export const POST = async (request: Request, context: unknown): Promise<Response> =>
-  toAnthropicErrorResponse(await guardedPost(request, context));
+  handleMessagesPost(request, context);

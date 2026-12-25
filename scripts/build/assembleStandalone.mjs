@@ -369,6 +369,11 @@ export const EXTRA_MODULE_ENTRIES = [
     dest: ["http-method-guard.cjs"],
   },
   {
+    label: "Raw HTTP /anon path guard (server-ws.mjs dependency)",
+    src: ["scripts", "dev", "anon-path-guard.mjs"],
+    dest: ["anon-path-guard.mjs"],
+  },
+  {
     label: "HEAD response guard (server-ws.mjs dependency)",
     src: ["scripts", "dev", "head-response-guard.cjs"],
     dest: ["head-response-guard.cjs"],

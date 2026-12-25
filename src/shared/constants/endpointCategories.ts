@@ -175,7 +175,10 @@ const ENDPOINT_ALIAS_REWRITES: readonly { source: string; canonical: string }[] 
  * already canonical, or belonging to no category, comes back unchanged.
  */
 export function resolveCanonicalEndpointPath(pathname: string): string {
-  const path = pathname.replace(/^\/api(?=\/v1\/)/, "").replace(/^\/v1\/v1(?=\/|$)/, "/v1");
+  const path = pathname
+    .replace(/^\/api(?=\/(?:anon\/)?v1(?:\/|$))/i, "")
+    .replace(/^\/anon(?=\/v1(?:\/|$))/i, "")
+    .replace(/^\/v1\/v1(?=\/|$)/i, "/v1");
 
   for (const { source, canonical } of ENDPOINT_ALIAS_REWRITES) {
     if (path === source || path.startsWith(source + "/")) {

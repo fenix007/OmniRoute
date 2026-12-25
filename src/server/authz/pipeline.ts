@@ -24,6 +24,7 @@ import {
 } from "../origin/mcpOrigin";
 import { validateBrowserMutationOrigin } from "../origin/publicOrigin";
 import { classifyRoute } from "./classify";
+import { inspectAnonPath } from "../../lib/guardrails/anonPolicy";
 import { validateDashboardCsrfToken } from "./csrf";
 import { isLoopbackRequest, isPrivateLanRequest } from "./peerContext";
 import {
@@ -318,6 +319,51 @@ export async function runAuthzPipeline(
     return stampRouteResponse(response, requestId, "MANAGEMENT");
   }
 
+  const rawAnonCheck = inspectAnonPath(request.url);
+  const pathnameAnonCheck = inspectAnonPath(pathname);
+  const anonCheck =
+    rawAnonCheck.kind === "invalid_traversal" || rawAnonCheck.kind === "denied"
+      ? rawAnonCheck
+      : pathnameAnonCheck.kind !== "not_anon"
+        ? pathnameAnonCheck
+        : rawAnonCheck;
+
+  if (anonCheck.kind === "invalid_traversal") {
+    const response = NextResponse.json(
+      {
+        error: {
+          code: anonCheck.code,
+          type: "invalid_request_error",
+          message: "Invalid /anon/v1 request path",
+          correlation_id: requestId,
+        },
+      },
+      { status: 400 }
+    );
+    response.headers.set("Cache-Control", "no-store");
+    stampRouteResponse(response, requestId, "CLIENT_API");
+    applyCorsHeaders(response, request, true);
+    return response;
+  }
+
+  if (anonCheck.kind === "denied") {
+    const response = NextResponse.json(
+      {
+        error: {
+          code: anonCheck.code,
+          type: "not_found_error",
+          message: "Route is not allowed on /anon/v1/*",
+          correlation_id: requestId,
+        },
+      },
+      { status: 404 }
+    );
+    response.headers.set("Cache-Control", "no-store");
+    stampRouteResponse(response, requestId, "CLIENT_API");
+    applyCorsHeaders(response, request, true);
+    return response;
+  }
+
   const classification = classifyRoute(pathname, method);
   const guardedPathname = classification.normalizedPath;
   const managementDashboardRoute = isManagementDashboardRoute(classification, pathname);
@@ -424,6 +470,21 @@ export async function runAuthzPipeline(
     return preflight;
   }
 
+  const buildForwardResponse = () => {
+    if (
+      anonCheck.kind === "allowed" &&
+      pathname !== anonCheck.canonicalApiPath &&
+      pathname !== pathname.toLowerCase()
+    ) {
+      const rewriteUrl = new URL(
+        `${request.nextUrl.basePath}${anonCheck.canonicalApiPath}${request.nextUrl.search}`,
+        request.url
+      );
+      return NextResponse.rewrite(rewriteUrl, { request: { headers: requestHeaders } });
+    }
+    return NextResponse.next({ request: { headers: requestHeaders } });
+  };
+
   if (!options.enforce) {
     // Server-owned credentials are refused even when client auth is advisory.
     if (classification.routeClass === "CLIENT_API") {
@@ -441,7 +502,7 @@ export async function runAuthzPipeline(
       }
     }
 
-    const response = NextResponse.next({ request: { headers: requestHeaders } });
+    const response = buildForwardResponse();
     response.headers.set(AUTHZ_HEADER_REQUEST_ID, requestId);
     response.headers.set(AUTHZ_HEADER_ROUTE_CLASS, classification.routeClass);
     applyCorsHeaders(response, request, corsRelaxOrigin);
@@ -563,7 +624,7 @@ export async function runAuthzPipeline(
   }
   stampSubject(requestHeaders, outcome.subject);
 
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  const response = buildForwardResponse();
   response.headers.set(AUTHZ_HEADER_REQUEST_ID, requestId);
   response.headers.set(AUTHZ_HEADER_ROUTE_CLASS, classification.routeClass);
   // Only relax CORS for a CLIENT_API request whose credential actually

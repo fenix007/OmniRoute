@@ -762,6 +762,50 @@ const nextConfig = {
 
   async rewrites() {
     return [
+      // Authoritative VIBE-87 /anon/v1/* allowlist (strictly BEFORE /v1/* rules).
+      // Exactly 8 external paths — NO /anon/v1/:path* wildcard is permitted.
+      {
+        source: "/anon/v1/responses",
+        destination: "/api/anon/v1/responses",
+      },
+      {
+        source: "/anon/v1/messages",
+        destination: "/api/anon/v1/messages",
+      },
+      {
+        source: "/anon/v1/v1/messages",
+        destination: "/api/anon/v1/messages",
+      },
+      {
+        source: "/anon/v1/chat/completions",
+        destination: "/api/anon/v1/chat/completions",
+      },
+      {
+        source: "/anon/v1/v1/chat/completions",
+        destination: "/api/anon/v1/chat/completions",
+      },
+      {
+        source: "/anon/v1/embeddings",
+        destination: "/api/anon/v1/embeddings",
+      },
+      {
+        source: "/anon/v1/messages/count_tokens",
+        destination: "/api/anon/v1/messages/count_tokens",
+      },
+      {
+        source: "/anon/v1/v1/messages/count_tokens",
+        destination: "/api/anon/v1/messages/count_tokens",
+      },
+      // Fail-closed catch-all for every non-allowlisted /anon/** path (incl. relay/**,
+      // responses/input_tokens, files, batches, search, unknown) -> api/anon/[...denied].
+      {
+        source: "/anon",
+        destination: "/api/anon/__denied__",
+      },
+      {
+        source: "/anon/:path*",
+        destination: "/api/anon/__denied__/:path*",
+      },
       {
         source: "/chat/completions",
         destination: "/api/v1/chat/completions",
