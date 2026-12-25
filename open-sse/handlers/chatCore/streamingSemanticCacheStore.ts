@@ -23,6 +23,7 @@ import {
 import { isSmallEnoughForSemanticCache as defaultIsSmallEnough } from "../../utils/estimateSize.ts";
 import { resolveSemanticCacheConfig } from "../../config/semanticCacheConfig.ts";
 import { getSemanticCacheManager } from "../../services/cache/semanticCacheManager.ts";
+import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
 
 type LoggerLike = { debug?: (...args: unknown[]) => void } | null | undefined;
 
@@ -169,6 +170,12 @@ export function storeStreamingSemanticCacheResponse(
   args: StreamingCacheArgs,
   deps: StreamingSemanticCacheStoreDeps = DEFAULT_DEPS
 ): void {
-  if (skipsForPrivacy(args) || !isStorableStream(args, deps)) return;
+  if (
+    getActiveRequestGuardrailPolicy().disableSemanticCache ||
+    skipsForPrivacy(args) ||
+    !isStorableStream(args, deps)
+  ) {
+    return;
+  }
   writeStreamingCacheEntry(args, deps);
 }

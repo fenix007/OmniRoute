@@ -53,6 +53,7 @@ import {
 } from "./chatCore/turnExecutionGuard.ts";
 import { checkSemanticCache, isSemanticCacheEnabled } from "./chatCore/semanticCache.ts";
 import { snapshotBodyForCacheWrite } from "./chatCore/semanticCacheStore.ts";
+import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
 import { checkLifecycle, resolveLifecycle } from "./chatCore/modelLifecyclePolicy.ts";
 import {
   shouldDefaultAllowClassifier,
@@ -906,11 +907,16 @@ async function handleChatCoreInner({
   // ── Phase 9.2: Idempotency check ──
   // Resolve the idempotency key once here and reuse it at the Phase 9.2 save site below,
   // rather than re-deriving it. (#3821-review LEDGER-6)
+  // P0-2: enforce_anon authoritatively disables idempotency & replay reuse regardless of headers.
+  const activeGuardrailPolicy = getActiveRequestGuardrailPolicy();
+  const disableIdempotencyReplay = activeGuardrailPolicy.disableIdempotencyReplay;
   const idempotencyContext = {
     clientRawRequest,
     geminiMessages: {
       isPrivate: messagesReplayIsPrivate,
-      disabled: Boolean(isCombo || noLogEnabled || piiTokensMinted || createPiiTransform),
+      disabled: Boolean(
+        disableIdempotencyReplay || isCombo || noLogEnabled || piiTokensMinted || createPiiTransform
+      ),
       forcedConnectionId,
     },
     provider,
@@ -926,7 +932,9 @@ async function handleChatCoreInner({
     log,
     videoTranscriptSensitive: videoBridgeObserved,
   };
-  const { hit: idempotencyHit, idempotencyKey } = await checkIdempotencyCache(idempotencyContext);
+  const { hit: idempotencyHit, idempotencyKey } = disableIdempotencyReplay
+    ? { hit: null, idempotencyKey: null }
+    : await checkIdempotencyCache(idempotencyContext);
   if (idempotencyHit) {
     return idempotencyHit;
   }
@@ -1503,8 +1511,11 @@ async function handleChatCoreInner({
   const modelRequestDefaultsById = indexModelRequestDefaults(getModelCompatOverrides(provider));
   // A fallback can have its own defaults, and the existing cache keys do not cover
   // all of these parameters. Keep requests for this provider out of response reuse.
+  // P0-2: enforce_anon authoritatively disables semantic cache lookup & write regardless of X-OmniRoute-No-Cache.
   const semanticCacheEnabled =
-    modelRequestDefaultsById.size === 0 && isSemanticCacheEnabled(settings, apiKeyInfo);
+    !activeGuardrailPolicy.disableSemanticCache &&
+    modelRequestDefaultsById.size === 0 &&
+    isSemanticCacheEnabled(settings, apiKeyInfo);
 
   const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model, {
     enabled: detailedLoggingEnabled && !videoBridgeObserved,

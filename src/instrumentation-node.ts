@@ -565,6 +565,18 @@ export async function registerNodejs(): Promise<void> {
   // of the generic "next-server" standalone server name.
   process.title = renameProcessTitle(process.title);
 
+  // Eagerly register & assert /anon/v1/* mandatory privacy guardrails at cold start,
+  // even when all three global flags (PII_REDACTION_ENABLED, PII_RESPONSE_SANITIZATION,
+  // CREDENTIAL_REDACTION_ENABLED) are false.
+  try {
+    const { assertAnonGuardrailsRegistered } = await import("@/lib/guardrails/registry");
+    assertAnonGuardrailsRegistered();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[STARTUP] Fatal: Anon privacy guardrails failed registration:", msg);
+    throw err;
+  }
+
   // Record event-loop stalls (silent multi-minute freezes otherwise leave no
   // trace): a 1s monotonic timer logs one line at resume past the threshold
   // with memory + in-flight counts, and the counter/maximum surface on the

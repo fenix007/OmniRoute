@@ -22,6 +22,7 @@ import { isClaudeWebToolErrorOnly } from "../../utils/claudeServerToolUse.ts";
 import { isSmallEnoughForSemanticCache as defaultIsSmallEnough } from "../../utils/estimateSize.ts";
 import { resolveSemanticCacheConfig } from "../../config/semanticCacheConfig.ts";
 import { getSemanticCacheManager } from "../../services/cache/semanticCacheManager.ts";
+import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
 
 type LoggerLike = { debug?: (...args: unknown[]) => void } | null | undefined;
 
@@ -95,6 +96,7 @@ export function storeSemanticCacheResponse(
   deps: SemanticCacheStoreDeps = DEFAULT_DEPS
 ): void {
   if (
+    getActiveRequestGuardrailPolicy().disableSemanticCache ||
     args.provider === "muse-code" ||
     args.videoTranscriptSensitive ||
     args.piiTokensMinted ||
