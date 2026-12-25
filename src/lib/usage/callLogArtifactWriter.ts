@@ -25,6 +25,7 @@ type QueueItem = {
     chatDebugFile?: string;
     appLogLevel?: string;
     dataDir?: string;
+    groupReadableState?: string;
   };
   resolve: (result: CallLogArtifactWriteResult | null) => void;
 };
@@ -240,6 +241,7 @@ export function writeCallArtifactAsync(
         appLogLevel: process.env.APP_LOG_LEVEL,
         // Resolved, not raw: a redirected parent has no DATA_DIR in its env.
         dataDir: resolveWritableDataDir(),
+        groupReadableState: process.env.OMNIROUTE_GROUP_READABLE_STATE,
       },
       resolve,
     };

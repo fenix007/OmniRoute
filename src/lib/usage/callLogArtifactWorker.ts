@@ -14,6 +14,7 @@ type WriteRequest = {
     chatDebugFile?: string;
     appLogLevel?: string;
     dataDir?: string;
+    groupReadableState?: string;
   };
 };
 
@@ -30,6 +31,7 @@ function applyWriteEnvironment(environment: WriteRequest["environment"]): void {
     // The worker resolves its paths lazily like the parent; pin it to the
     // parent's resolved dir so both executors share one target.
     DATA_DIR: environment.dataDir,
+    OMNIROUTE_GROUP_READABLE_STATE: environment.groupReadableState,
   };
   for (const [name, value] of Object.entries(values)) {
     if (value === undefined) delete process.env[name];

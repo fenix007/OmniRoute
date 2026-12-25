@@ -36,17 +36,37 @@ export const MAX_CALL_LOG_ARTIFACT_BYTES = 512 * 1024;
 // private DATA_DIR (bind-mounted or externally created DATA_DIRs skip that chmod).
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
+const GROUP_READABLE_DIR_MODE = 0o750;
+const GROUP_READABLE_FILE_MODE = 0o640;
 let callLogsRootTightened = false;
 
+function resolveArtifactDirMode(): number {
+  return process.env.OMNIROUTE_GROUP_READABLE_STATE === "true"
+    ? GROUP_READABLE_DIR_MODE
+    : PRIVATE_DIR_MODE;
+}
+
+function resolveArtifactFileMode(): number {
+  return process.env.OMNIROUTE_GROUP_READABLE_STATE === "true"
+    ? GROUP_READABLE_FILE_MODE
+    : PRIVATE_FILE_MODE;
+}
+
 function ensurePrivateArtifactDir(rootDir: string, dir: string) {
-  fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const dirMode = resolveArtifactDirMode();
+  fs.mkdirSync(dir, { recursive: true, mode: dirMode });
+  try {
+    fs.chmodSync(dir, dirMode);
+  } catch {
+    // Best effort on foreign UID mounts.
+  }
   if (callLogsRootTightened) return;
   try {
     // Tighten a root created before this hardening; only the subtree OmniRoute owns,
     // never the operator-configured DATA_DIR itself.
-    fs.chmodSync(rootDir, PRIVATE_DIR_MODE);
+    fs.chmodSync(rootDir, dirMode);
   } catch {
-    // Best effort (e.g. a root owned by another UID): the artifact file itself is still 0600.
+    // Best effort (e.g. a root owned by another UID): the artifact file itself is still tightened.
   }
   callLogsRootTightened = true;
 }
@@ -442,7 +462,7 @@ export function writeCallArtifact(
 
     ensurePrivateArtifactDir(logsDir, path.dirname(absPath));
     // The mode is applied at creation and survives the atomic rename.
-    fs.writeFileSync(tmpPath, serialized, { mode: PRIVATE_FILE_MODE });
+    fs.writeFileSync(tmpPath, serialized, { mode: resolveArtifactFileMode() });
     fs.renameSync(tmpPath, absPath);
 
     return {

@@ -434,6 +434,10 @@ ENV OMNIROUTE_MEMORY_MB=1024
 ENV NODE_OPTIONS="--max-old-space-size=${OMNIROUTE_MEMORY_MB}"
 ENV DATA_DIR=/app/data
 ENV REQUIRE_API_KEY=true
+# Keep SQLite, WAL/SHM, server.env, and call_logs group-readable (0640/0750,
+# world 0) under umask 0027 so co-located ai-router app & agent-worker RO
+# mounts with group_add: ["1000"] remain readable across restarts (Contract C4).
+ENV OMNIROUTE_GROUP_READABLE_STATE=true
 
 ARG QUOTA_WIDGET_EMBED_ORIGINS=""
 ENV QUOTA_WIDGET_EMBED_ORIGINS=$QUOTA_WIDGET_EMBED_ORIGINS
