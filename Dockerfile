@@ -251,6 +251,8 @@ ENV CIRCLE_NODE_TOTAL=${OMNIROUTE_BUILD_WORKERS}
 # OMNIROUTE_WEBPACK_BUILD_CACHE=1` reaches `npm run build`.
 ARG OMNIROUTE_WEBPACK_BUILD_CACHE=""
 ENV OMNIROUTE_WEBPACK_BUILD_CACHE=$OMNIROUTE_WEBPACK_BUILD_CACHE
+ARG OMNIROUTE_FORK_VERSION=""
+ENV NEXT_PUBLIC_OMNIROUTE_FORK_VERSION=$OMNIROUTE_FORK_VERSION
 
 COPY . ./
 RUN --network=none node scripts/ci/verify-ci-install.mjs
@@ -395,6 +397,63 @@ ENTRYPOINT ["/app/check-permissions.sh"]
 # 64 s (Node) and 103 s (Bun) on a busy host. Probe failures inside the start
 # period are not counted, and the first passing probe marks the container healthy
 # at once, so a long period only delays the unhealthy verdict of a failed boot.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
+  CMD ["node", "healthcheck.mjs"]
+
+CMD ["node", "dev/run-standalone.mjs"]
+
+# ── Fork Runner Base (x86-64-v1 / Debian Trixie Node 26.15.1) ──────────────
+# Upstream Wolfi `wolfi-base` compiles glibc 2.44 with `-march=x86-64-v2`, which
+# fails immediately (`Fatal glibc error: CPU does not support x86-64-v2`) on
+# x86-64-v1 virtualization hosts (e.g. QEMU Virtual CPU 2.5+ without SSE4.2).
+# Inheriting from `base` (`node:26.15.1-trixie-slim`, Debian 13 glibc 2.41) keeps
+# the exact same Node 26.15.1 runtime, CA baseline, CVE-2026-143945 fix, and
+# native addon ABI as `builder` while supporting x86-64-v1 hosts and preserving
+# all upstream Wolfi targets untouched.
+FROM base AS fork-runner-x86v1
+
+ARG OMNIROUTE_FORK_VERSION=""
+ENV NEXT_PUBLIC_OMNIROUTE_FORK_VERSION=$OMNIROUTE_FORK_VERSION
+
+RUN --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-cache,target=/var/cache/apt,sharing=locked \
+  --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-apt-lists,target=/var/lib/apt/lists,sharing=locked \
+  apt-get update \
+  && apt-get install -y --no-install-recommends tzdata \
+  && rm -rf /var/lib/apt/lists/*
+
+LABEL org.opencontainers.image.title="omniroute" \
+  org.opencontainers.image.description="OmniRoute stable fork (v3.8.56 + fenix007 patch set, x86-64-v1 compatible)" \
+  org.opencontainers.image.url="https://github.com/fenix007/OmniRoute" \
+  org.opencontainers.image.source="https://github.com/fenix007/OmniRoute" \
+  org.opencontainers.image.licenses="MIT"
+
+ENV NODE_ENV=production
+ENV PORT=20128
+ENV HOSTNAME=0.0.0.0
+ENV OMNIROUTE_MEMORY_MB=1024
+ENV NODE_OPTIONS="--max-old-space-size=${OMNIROUTE_MEMORY_MB}"
+ENV DATA_DIR=/app/data
+ENV REQUIRE_API_KEY=true
+
+ARG QUOTA_WIDGET_EMBED_ORIGINS=""
+ENV QUOTA_WIDGET_EMBED_ORIGINS=$QUOTA_WIDGET_EMBED_ORIGINS
+
+RUN mkdir -p /app/data /run/codex-appserver /home/node/.codex \
+  && chown node:node /app /app/data /run/codex-appserver /home/node/.codex
+
+COPY --chown=node:node --from=builder /app/.build/next/standalone ./
+COPY --chown=node:node --from=builder /app/node_modules/better-sqlite3 ./node_modules/better-sqlite3
+RUN test -f /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node
+ENV OMNIROUTE_MIGRATIONS_DIR=/app/migrations
+
+COPY --chown=node:node --from=builder /app/scripts/dev/healthcheck.mjs ./healthcheck.mjs
+COPY --chown=node:node --from=builder /app/LICENSE ./LICENSE
+
+EXPOSE 20128
+USER node
+COPY --chmod=755 scripts/check-permissions.sh /app/check-permissions.sh
+ENTRYPOINT ["/app/check-permissions.sh"]
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
   CMD ["node", "healthcheck.mjs"]
 

@@ -37,6 +37,11 @@ import {
 import { restartRunningServer } from "@/lib/system/processManagerRestart";
 import { formatUpdateInstallError } from "@/lib/system/updateInstallError";
 import { APP_CONFIG } from "@/shared/constants/appConfig";
+import {
+  FORK_UPDATE_MESSAGE,
+  getForkBuildVersion,
+  resolveForkVersionInfo,
+} from "@/lib/system/forkVersionCheck";
 import { isManagedUpdateRollbackEnabled } from "@/lib/system/managedUpdate";
 import { managedUpdateResponse, managedUpdateStateResponse } from "@/lib/system/managedUpdateHttp";
 // #5542 — On Windows npm is `npm.cmd`; Node ≥24 refuses to execFile a `.cmd` without
@@ -98,6 +103,14 @@ export async function GET(req: NextRequest) {
   const operationIdParam = new URL(req.url).searchParams.get("operationId");
   if (operationIdParam !== null && isManagedUpdateRollbackEnabled()) {
     return managedUpdateStateResponse(operationIdParam);
+  }
+
+  const forkVersion = getForkBuildVersion();
+  if (forkVersion) {
+    const forkInfo = await resolveForkVersionInfo(forkVersion);
+    return NextResponse.json(forkInfo, {
+      headers: { "Cache-Control": "private, no-cache, must-revalidate" },
+    });
   }
 
   const current = getCurrentVersion();
@@ -163,6 +176,21 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   if (!(await isAuthenticated(req))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (getForkBuildVersion()) {
+    return NextResponse.json(
+      { success: false, error: FORK_UPDATE_MESSAGE, channel: "fork" },
+      { status: 400 }
+    );
+  }
+
+  const forkVersion = getForkBuildVersion();
+  if (forkVersion) {
+    const forkInfo = await resolveForkVersionInfo(forkVersion);
+    return NextResponse.json(forkInfo, {
+      headers: { "Cache-Control": "private, no-cache, must-revalidate" },
+    });
   }
 
   const current = getCurrentVersion();

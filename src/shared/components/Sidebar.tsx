@@ -622,7 +622,7 @@ export default function Sidebar({ isMacElectron = false }: SidebarProps) {
             href="/home"
             prefetch={false}
             aria-label={collapsed ? brandName : undefined}
-            title={`${brandName} v${APP_CONFIG.version}`}
+            title={`${brandName} ${APP_CONFIG.displayVersion}`}
             className={cn(
               "flex min-w-0 items-center rounded-control focus-visible:outline-2 focus-visible:outline-offset-4",
               collapsed ? "justify-center" : "flex-1 flex-col items-start gap-0.5"
@@ -642,7 +642,7 @@ export default function Sidebar({ isMacElectron = false }: SidebarProps) {
                   logoSrc={customLogo}
                   className="max-w-full flex-nowrap gap-1.5 whitespace-nowrap [&>.ci-keak-logo]:text-[1.1rem] [&>.ci-keak-product-icon]:size-7 [&_.ci-keak-product]:text-[0.95rem]"
                 />
-                <span className="text-xs text-text-muted">v{APP_CONFIG.version}</span>
+                <span className="text-xs text-text-muted">{APP_CONFIG.displayVersion}</span>
               </>
             )}
           </Link>
