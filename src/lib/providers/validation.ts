@@ -85,6 +85,8 @@ import {
   validateRevAiProvider,
   validateSonioxProvider,
   validateElevenLabsProvider,
+  validateInferenceShProvider,
+  validateSaluteSpeechProvider,
   validateInworldProvider,
   validateKieProvider,
   validateAwsPollyProvider,
@@ -433,6 +435,8 @@ async function dispatchProviderValidation({
     magnific: ({ apiKey, providerSpecificData }: any) =>
       validateImageProviderApiKey({ provider: "magnific", apiKey, providerSpecificData }),
     elevenlabs: validateElevenLabsProvider,
+    "inference-sh": validateInferenceShProvider,
+    salutespeech: validateSaluteSpeechProvider,
     inworld: validateInworldProvider,
     kie: validateKieProvider,
     "aws-polly": validateAwsPollyProvider,

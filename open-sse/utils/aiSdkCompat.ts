@@ -28,7 +28,13 @@ function normalizeResolveStreamFlagOptions(optionsOrUserAgent?: unknown): Resolv
 }
 
 export function normalizeStreamDefaultMode(value: unknown): StreamDefaultMode {
-  return value === "json" ? "json" : "legacy";
+  if (value === "json") return "json";
+  const envDefault =
+    typeof process !== "undefined" && typeof process.env?.OMNIROUTE_STREAM_DEFAULT_MODE === "string"
+      ? process.env.OMNIROUTE_STREAM_DEFAULT_MODE.trim().toLowerCase()
+      : "";
+  if (envDefault === "json") return "json";
+  return "legacy";
 }
 
 /**

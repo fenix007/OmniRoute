@@ -43,6 +43,7 @@ import {
 } from "../../utils/proxyFetch.ts";
 import { discardSessionTurnAttempt } from "./sessionTurnAttempts.ts";
 import { clientSessionIdFromRawRequest } from "./clientSessionId.ts";
+import { bodyEffort } from "../../utils/callLogEffort.ts";
 import {
   appendUpstreamErrorMetadata,
   appendUpstreamProviderName,
@@ -723,6 +724,14 @@ export function persistAttemptLogs(args: PersistAttemptLogsArgs, ctx: PersistAtt
     generationMs: args.generationMs,
     maxOutputGapMs: args.maxOutputGapMs,
     tokens: tokens || {},
+    // Capture enum effort values before truncation, independently of pipeline logging.
+    ...(!noLogEnabled
+      ? {
+          requestedEffort: bodyEffort((clientRawRequest as { body?: unknown } | null)?.body ?? body),
+          // A pre-send failure must not claim that an effort was sent upstream.
+          sentEffort: status >= 200 && status < 300 ? bodyEffort(providerRequest) : undefined,
+        }
+      : {}),
     // Estimated-token flag, computed here where tokens still carry the marker
     // (it does not survive spreads or JSON round-trips to the sink).
     usageEstimated: args.usageEstimated ?? (isEstimatedUsage(tokens) ? true : null),

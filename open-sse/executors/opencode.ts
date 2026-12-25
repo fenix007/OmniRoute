@@ -1765,6 +1765,10 @@ export class OpencodeExecutor extends BaseExecutor {
     }
     if (modifiedBody && typeof modifiedBody === "object" && !Array.isArray(modifiedBody)) {
       const mb = modifiedBody as Record<string, unknown>;
+      // OpenCode Go GPT Responses rejects temperature and accepts top_p.
+      if (this.provider === "opencode-go" && requestFormat === "openai-responses" && /^gpt-/i.test(model)) {
+        delete mb.temperature;
+      }
       mb.model = stripOpencodeModelPrefix(mb.model); // see providerModels.ts
       // PR #4145 (9router): Responses API payload sanitization — additive and safe on every
       // surface, unlike the stream:true forcing / fingerprint-tool injection this port also

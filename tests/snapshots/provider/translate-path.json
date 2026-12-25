@@ -51,7 +51,7 @@
       "apiKey": {
         "Accept": "text/event-stream",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, sdk-cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, sdk-cli)",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Lang": "js",
         "X-Stainless-OS": "MacOS",
@@ -70,7 +70,7 @@
       "nonStream": {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, sdk-cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, sdk-cli)",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Lang": "js",
         "X-Stainless-OS": "MacOS",
@@ -89,7 +89,7 @@
       "oauth": {
         "Accept": "text/event-stream",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, sdk-cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, sdk-cli)",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Lang": "js",
         "X-Stainless-OS": "MacOS",
@@ -1734,7 +1734,7 @@
         "Anthropic-Dangerous-Direct-Browser-Access": "true",
         "Anthropic-Version": "2023-06-01",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, cli)",
         "X-App": "cli",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Helper-Method": "stream",
@@ -1752,7 +1752,7 @@
         "Anthropic-Dangerous-Direct-Browser-Access": "true",
         "Anthropic-Version": "2023-06-01",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, cli)",
         "X-App": "cli",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Helper-Method": "stream",
@@ -1771,7 +1771,7 @@
         "Anthropic-Dangerous-Direct-Browser-Access": "true",
         "Anthropic-Version": "2023-06-01",
         "Content-Type": "application/json",
-        "User-Agent": "claude-cli/2.1.347 (external, cli)",
+        "User-Agent": "claude-cli/2.1.358 (external, cli)",
         "X-App": "cli",
         "X-Stainless-Arch": "<ARCH>",
         "X-Stainless-Helper-Method": "stream",
@@ -2190,23 +2190,23 @@
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses_websockets=2026-02-06",
-        "User-Agent": "codex-cli/0.177.4 (<OS>; <ARCH>)",
-        "Version": "0.177.4"
+        "User-Agent": "codex-cli/0.180.0 (<OS>; <ARCH>)",
+        "Version": "0.180.0"
       },
       "nonStream": {
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses_websockets=2026-02-06",
-        "User-Agent": "codex-cli/0.177.4 (<OS>; <ARCH>)",
-        "Version": "0.177.4"
+        "User-Agent": "codex-cli/0.180.0 (<OS>; <ARCH>)",
+        "Version": "0.180.0"
       },
       "oauth": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
         "Openai-Beta": "responses_websockets=2026-02-06",
-        "User-Agent": "codex-cli/0.177.4 (<OS>; <ARCH>)",
-        "Version": "0.177.4"
+        "User-Agent": "codex-cli/0.180.0 (<OS>; <ARCH>)",
+        "Version": "0.180.0"
       }
     },
     "url": {
@@ -5398,25 +5398,25 @@
         "Accept": "text/event-stream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.25-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.76-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.25-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6"
+        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.76-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6"
       },
       "nonStream": {
         "Accept": "application/vnd.amazon.eventstream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.25-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.76-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.25-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6"
+        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.76-0bcb4e815458f5c39b1f8c7d635ca53fd12083ccc4cd729aa08fbf5e452190a6"
       },
       "oauth": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer <TOK>",
         "Content-Type": "application/json",
-        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.25-9492c3444a7194d6c115c44435212ce339168ef58c44ae540a0485287185d088",
+        "User-Agent": "aws-sdk-js/1.0.0 ua/2.1 os/windows#10.0.26200 lang/js md/nodejs#22.21.1 api/codewhispererstreaming#1.0.0 m/E KiroIDE-1.7.76-9492c3444a7194d6c115c44435212ce339168ef58c44ae540a0485287185d088",
         "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.25-9492c3444a7194d6c115c44435212ce339168ef58c44ae540a0485287185d088"
+        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroIDE-1.7.76-9492c3444a7194d6c115c44435212ce339168ef58c44ae540a0485287185d088"
       }
     },
     "url": {

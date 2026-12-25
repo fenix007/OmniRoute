@@ -1,6 +1,10 @@
 // Pure message/tool helpers for the OpenAI -> Kiro request translator.
 // Extracted verbatim from openai-to-kiro.ts (no host imports).
 
+export function wrapSystemReminder(text: string): string {
+  return `<system-reminder>\n${text}\n</system-reminder>`;
+}
+
 export function parseToolInput(value: unknown) {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     return value;

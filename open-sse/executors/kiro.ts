@@ -22,6 +22,7 @@ import {
   type KiroThinkingState,
 } from "./kiroThinking.ts";
 import { ByteQueue, TEXT_ENCODER, parseEventFrame, readFrameFailure } from "./kiro/eventstream.ts";
+import { kiroPayloadWantsJsonOnly, stripJsonFenceFromSse } from "./kiro/jsonFence.ts";
 import { readKiroReasoningText } from "./kiro/reasoning.ts";
 import {
   kiroApiKeyRuntimeHost,
@@ -597,7 +598,7 @@ export class KiroExecutor extends BaseExecutor {
     };
     // A non-streaming turn is repaired too: nothing reaches its client before the turn
     // ends, so the repair holds each attempt back and can replay it after text (#18303).
-    const transformedResponse = isKiroToolCallRepairEnabled()
+    let transformedResponse = isKiroToolCallRepairEnabled()
       ? createKiroToolCallRepairStream({
           upstream: response,
           transform: (raw, opts) =>
@@ -609,6 +610,14 @@ export class KiroExecutor extends BaseExecutor {
           bufferAttempts: !stream,
         })
       : this.transformEventStreamToSSE(response, model, sseOpts);
+
+    if (kiroPayloadWantsJsonOnly(transformedBody) && transformedResponse.body) {
+      transformedResponse = new Response(stripJsonFenceFromSse(transformedResponse.body), {
+        status: transformedResponse.status,
+        statusText: transformedResponse.statusText,
+        headers: transformedResponse.headers,
+      });
+    }
 
     return { response: transformedResponse, url, headers, transformedBody };
   }

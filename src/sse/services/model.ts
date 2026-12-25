@@ -671,6 +671,18 @@ export async function getModelInfo(modelStr) {
   // an exact retired provider id/alias as an unrelated live provider.
   assertMicrosoftDesignerWebProviderAvailable(parsed.providerAlias || parsed.provider);
 
+  // Codex no longer accepts GPT-5.5 on ChatGPT accounts. Resolve the legacy
+  // names before credential selection, which may already have model-only locks
+  // for GPT-5.5. This resolver is shared by chat, HTTP Responses and WebSocket.
+  const legacyCodexModel = /^gpt-5\.5(-(?:none|low|medium|high|xhigh))?$/.exec(parsed.model || "");
+  if (legacyCodexModel && (parsed.provider === null || parsed.provider === "codex")) {
+    return {
+      provider: "codex",
+      model: `gpt-6.1-sol${legacyCodexModel[1] || ""}`,
+      extendedContext,
+    };
+  }
+
   const assertResolvedModelAvailable = (info: any) => {
     assertCommonChatGptWebProviderAvailable(info?.provider);
     return info;

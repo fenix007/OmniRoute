@@ -32,7 +32,7 @@ test("a pin behind the published CLI is drift even when the other three match", 
   const drift = compareFingerprintPins(
     { ...PINS, "claude-code": "0.0.1" },
     {
-      "claude-code": published("2.1.347"),
+      "claude-code": published("2.1.358"),
       codex: published(PINS.codex),
       copilot: published(PINS.copilot),
       "grok-build": published(PINS["grok-build"]),
@@ -44,7 +44,7 @@ test("a pin behind the published CLI is drift even when the other three match", 
     ["claude-code"]
   );
   assert.equal(drift[0]?.pinned, "0.0.1");
-  assert.equal(drift[0]?.published, "2.1.347");
+  assert.equal(drift[0]?.published, "2.1.358");
 });
 
 test("pins that match the published CLI are not drift", () => {

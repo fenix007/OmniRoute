@@ -22,7 +22,7 @@ import {
   canStartClientVersionLookup,
 } from "../utils/backgroundRefresh";
 
-export const CLAUDE_CODE_CLIENT_VERSION = "2.1.347";
+export const CLAUDE_CODE_CLIENT_VERSION = "2.1.358";
 export const CLAUDE_CODE_CLIENT_BUILD_REVISION = "fc7";
 export const CLAUDE_CODE_CLIENT_BILLING_VERSION = `${CLAUDE_CODE_CLIENT_VERSION}.${CLAUDE_CODE_CLIENT_BUILD_REVISION}`;
 export const CLAUDE_CODE_SDK_PACKAGE_VERSION = "0.128.0";

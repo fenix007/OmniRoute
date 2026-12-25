@@ -151,6 +151,18 @@ export const AUDIO_TRANSCRIPTION_PROVIDERS: Record<string, AudioProvider> = {
     ],
   },
 
+  salutespeech: {
+    id: "salutespeech",
+    baseUrl: "https://smartspeech.sber.ru",
+    authType: "apikey",
+    authHeader: "bearer",
+    format: "salutespeech-grpc",
+    models: [
+      { id: "general", name: "SaluteSpeech General" },
+      { id: "callcenter", name: "SaluteSpeech Callcenter" },
+    ],
+  },
+
   deepgram: {
     id: "deepgram",
     baseUrl: "https://api.deepgram.com/v1/listen",
@@ -525,6 +537,15 @@ export const AUDIO_SPEECH_PROVIDERS: Record<string, AudioProvider> = {
       { id: "gemini-3.8-flash-tts", name: "Gemini 3.8 Flash TTS (Vertex)" },
       { id: "gemini-3.8-flash-lite-tts", name: "Gemini 3.8 Flash-Lite TTS (Vertex)" },
     ],
+  },
+
+  "inference-sh": {
+    id: "inference-sh",
+    baseUrl: "https://api.inference.sh/v1",
+    authType: "apikey",
+    authHeader: "bearer",
+    format: "inference-sh-omnivoice",
+    models: [{ id: "omnivoice@0yb22kbj", name: "OmniVoice (Inference.sh)" }],
   },
 
   openai: {

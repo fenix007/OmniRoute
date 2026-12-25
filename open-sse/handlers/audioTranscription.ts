@@ -42,6 +42,7 @@ import { hasUnsafeModelIdSyntax } from "../utils/modelIdSafety.ts";
 import { isJsonObject } from "../utils/kieTask.ts";
 import { handleOpenRouterTranscription } from "./openrouterTranscription.ts";
 import { handleMiniMaxTranscription } from "./minimaxTranscription.ts";
+import { isSaluteSpeechError, transcribeWithSaluteSpeech } from "./saluteSpeechTranscription.ts";
 import {
   buildCloudflareTranscriptionUrl,
   cloudflareNova3ToVerboseJson,
@@ -1266,6 +1267,21 @@ async function transcribeAudio(
 
   if (providerConfig.format === "assemblyai") {
     return handleAssemblyAITranscription(providerConfig, file, modelId, token, formData);
+  }
+
+  if (providerConfig.format === "salutespeech-grpc") {
+    try {
+      const text = await transcribeWithSaluteSpeech({
+        file,
+        formData,
+        modelId,
+        credentials: credentials ?? {},
+      });
+      return Response.json({ text }, { headers: { ...CORS_HEADERS } });
+    } catch (error) {
+      if (isSaluteSpeechError(error)) return errorResponse(error.statusCode, error.message);
+      return errorResponse(502, "SaluteSpeech transcription failed");
+    }
   }
 
   if (providerConfig.format === "gladia") {

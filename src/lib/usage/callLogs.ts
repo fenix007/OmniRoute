@@ -1,4 +1,5 @@
 import { validateBuyerCostMicro } from "@omniroute/open-sse/utils/buyerCostMicro.ts";
+import { effortSummary } from "@omniroute/open-sse/utils/callLogEffort.ts";
 import * as usageEvidence from "./storedUsageEvidence";
 import {
   parseUpstreamHttp,
@@ -462,6 +463,7 @@ function mapSummaryRow(row: CallLogSummaryRow) {
   const nodeName = row.provider_node_name ?? null;
   const nodePrefix = row.provider_node_prefix ?? null;
   const requestSummary = row.request_summary ? parseStoredPayload(row.request_summary) : null;
+  const efforts = effortSummary(requestSummary);
   const upstreamHttp = parseUpstreamHttp(
     requestSummary && typeof requestSummary === "object"
       ? (requestSummary as Record<string, unknown>).upstreamHttp
@@ -523,6 +525,9 @@ function mapSummaryRow(row: CallLogSummaryRow) {
     artifactSizeBytes: row.artifact_size_bytes,
     artifactSha256: row.artifact_sha256,
     requestSummary,
+    ...efforts,
+    // Compatibility with existing diagnostics collectors; provenance remains call-log.
+    ...(efforts.sentEffort ? { reasoningEffort: efforts.sentEffort } : {}),
     upstreamHttp,
     hasRequestBody: toNumber(row.has_request_body) === 1,
     hasResponseBody: toNumber(row.has_response_body) === 1,
@@ -859,10 +864,15 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
 
   const legacySummary = buildRequestSummary(logEntry.requestType, protectedRequestBody);
   const upstreamHttp = parseUpstreamHttp(entry.upstreamHttp);
+  const effortDiagnostics = noLogEnabled ? {} : effortSummary(entry);
   const requestSummary = noLogEnabled
     ? null
-    : upstreamHttp
-      ? JSON.stringify({ ...(legacySummary ? JSON.parse(legacySummary) : {}), upstreamHttp })
+    : upstreamHttp || Object.keys(effortDiagnostics).length > 0
+      ? JSON.stringify({
+          ...(legacySummary ? JSON.parse(legacySummary) : {}),
+          ...(upstreamHttp ? { upstreamHttp } : {}),
+          ...effortDiagnostics,
+        })
       : legacySummary;
   const detailExpected =
     !metadataOnly &&

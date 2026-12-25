@@ -66,6 +66,7 @@ export async function POST(request) {
       accessKeyId,
       sessionToken,
       cx,
+      clientId,
       runtimeKey,
       tunnelId,
       connectorName,
@@ -96,6 +97,9 @@ export async function POST(request) {
     }
     if (cx) {
       providerSpecificData.cx = cx;
+    }
+    if (clientId) {
+      providerSpecificData.clientId = clientId;
     }
     if (runtimeKey) providerSpecificData.runtimeKey = runtimeKey;
     if (tunnelId) providerSpecificData.tunnelId = tunnelId;

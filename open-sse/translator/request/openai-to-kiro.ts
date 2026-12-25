@@ -18,6 +18,7 @@ import {
   supportsKiroAdaptiveThinking,
   supportsKiroNativeReasoning,
 } from "./openai-to-kiro/adaptiveThinking.ts";
+import { appendKiroJsonFormatInstruction } from "./openai-to-kiro/responseFormat.ts";
 
 /**
  * Anthropic's direct-provider `[1m]` context-1m beta suffix. Kiro is AWS
@@ -985,6 +986,9 @@ export function buildKiroPayload(model, body, stream, credentials) {
   if (toolDocs) {
     finalContent = `# Tool Documentation\n\n${toolDocs}\n\n---\n\n${finalContent}`;
   }
+
+  // Appended last: output-format instructions hold far better at the prompt tail.
+  finalContent = appendKiroJsonFormatInstruction(finalContent, body.response_format);
 
   const payload: {
     conversationState: {

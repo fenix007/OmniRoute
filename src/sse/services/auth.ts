@@ -330,7 +330,9 @@ import {
 import { pickPreferredConnection } from "./connectionPreference";
 import { orderConnectionsForSelection } from "./connectionSelectionOrder.ts";
 import { selectCodexDeadlineConnection } from "./codexQuotaDeadlineRouting";
+import { filterPerplexityConnectionsByQuota } from "./perplexityQuotaRouting";
 import { recordCodexOverloadCooldownMs } from "@omniroute/open-sse/services/codexConnectionHealth.ts";
+import { recordKiroRateLimitCooldownMs } from "@omniroute/open-sse/services/kiroRateLimitCooldown.ts";
 import { getResponsesSubpath } from "@omniroute/open-sse/executors/codex/responsesSubpath.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -2441,8 +2443,19 @@ export async function getProviderCredentials(
         : null;
     }
 
+    let quotaFilteredLeaseCandidates = leasePolicy.connections;
+    if (resolvedId === "perplexity-web" && leasePolicy.connections.length > 1) {
+      const pplxFilter = await filterPerplexityConnectionsByQuota(
+        leasePolicy.connections,
+        requestedModel
+      );
+      if (pplxFilter && pplxFilter.eligible.length > 0) {
+        quotaFilteredLeaseCandidates = pplxFilter.eligible;
+      }
+    }
+
     const allOrderedConnections = orderConnectionsForSelection(
-      leasePolicy.connections,
+      quotaFilteredLeaseCandidates,
       providersToSearch,
       options.sessionKey
     );
@@ -4352,7 +4365,14 @@ export async function markAccountUnavailable(
             options.structuredError?.code,
             options.structuredError?.type
           );
-    const cooldownMs = Math.max(baseCooldownMs, overloadCooldownMs);
+    const kiroRpmCooldownMs =
+      terminalStatus || disableCooling
+        ? 0
+        : recordKiroRateLimitCooldownMs(provider, connectionId, status, errorText, {
+            reason,
+            failureKind: providerErrorType,
+          });
+    const cooldownMs = Math.max(baseCooldownMs, overloadCooldownMs, kiroRpmCooldownMs);
 
     // An explicit capacity failure is not evidence that this account's other
     // model endpoints are unavailable. Keep the existing transient duration,

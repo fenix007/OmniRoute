@@ -115,14 +115,14 @@ async function dispatch(
     connectionId: null,
     comboName: "test-inline-tools",
     isCombo: true,
-    userAgent: "claude-code/2.1.347",
+    userAgent: "claude-code/2.1.358",
     clientRawRequest: {
       endpoint: "/v1/messages",
       body: structuredClone(body),
       headers: new Headers({
         accept: "application/json",
         "content-type": "application/json",
-        "user-agent": "claude-code/2.1.347",
+        "user-agent": "claude-code/2.1.358",
         ...(beta ? { "anthropic-beta": beta } : {}),
       }),
     },

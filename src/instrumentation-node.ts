@@ -1067,6 +1067,19 @@ export async function registerNodejs(): Promise<void> {
     .then(({ startWebhookDeliveryWorker }) => startWebhookDeliveryWorker())
     .catch(() => console.warn("[STARTUP] Webhook delivery worker failed to start"));
 
+  if (!isBackgroundServicesDisabled()) {
+    try {
+      await import("@/server/liveStt/server");
+      console.log("[STARTUP] Live SaluteSpeech STT WebSocket daemon bootstrap invoked");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        "[STARTUP] Live SaluteSpeech STT WebSocket daemon failed to start (non-fatal):",
+        msg
+      );
+    }
+  }
+
   markServerReady();
 
   // The retention pass can spend minutes clearing a large expired

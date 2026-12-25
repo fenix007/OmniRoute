@@ -12,6 +12,12 @@ export const perplexity_webProvider: RegistryEntry = {
   models: [
     { id: "pplx-auto", name: "Perplexity Best", toolCalling: false },
     { id: "pplx-sonar", name: "Sonar 2 (via Perplexity)", toolCalling: false },
+    {
+      id: "pplx-deep-research",
+      name: "Perplexity Deep Research",
+      toolCalling: false,
+      timeoutMs: 15 * 60 * 1000,
+    },
     { id: "pplx-gpt-5.6-terra", name: "GPT-5.6 Terra (via Perplexity)", toolCalling: false },
     { id: "pplx-gpt-5.6-sol", name: "GPT-5.6 Sol (via Perplexity)", toolCalling: false },
     { id: "pplx-gemini", name: "Gemini 3.7 Flash (via Perplexity)", toolCalling: false },

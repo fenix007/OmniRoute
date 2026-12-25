@@ -2,6 +2,7 @@
 // inworld, kie, aws-polly, bailian-coding-plan, reka, maritalk, nlpcloud, runwayml, nous-research,
 // poe. Extracted from validation.ts (god-file decomposition) — top-level functions with no
 // dispatcher-state captures; behavior is byte-identical to the original inline defs.
+import { randomUUID } from "node:crypto";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";
 import { POE_DEFAULT_BASE_URL } from "@omniroute/open-sse/config/providers/registry/poe/index.ts";
 import { normalizeBaseUrl } from "./urlHelpers";
@@ -116,6 +117,69 @@ export async function validateSonioxProvider({ apiKey, providerSpecificData = {}
     const response = await validationRead("https://api.soniox.com/v1/transcriptions", {
       method: "GET",
       headers: buildBearerHeaders(apiKey, providerSpecificData),
+    });
+    if (response.ok) return { valid: true, error: null };
+    if (response.status === 401 || response.status === 403) {
+      return { valid: false, error: "Invalid API key" };
+    }
+    return { valid: false, error: `Validation failed: ${response.status}` };
+  } catch (error: any) {
+    return toValidationErrorResult(error);
+  }
+}
+
+export async function validateSaluteSpeechProvider({ apiKey, providerSpecificData = {} }: any) {
+  const clientId =
+    typeof providerSpecificData.clientId === "string" && providerSpecificData.clientId.trim()
+      ? providerSpecificData.clientId.trim()
+      : "";
+  if (!clientId) return { valid: false, error: "Missing SaluteSpeech OAuth client ID" };
+  if (typeof apiKey !== "string" || !apiKey.trim()) {
+    return { valid: false, error: "Missing SaluteSpeech OAuth client secret" };
+  }
+
+  try {
+    const response = await validationWrite("https://ngw.devices.sberbank.ru:9443/api/v2/oauth", {
+      method: "POST",
+      headers: applyCustomUserAgent(
+        {
+          Authorization: `Basic ${Buffer.from(`${clientId}:${apiKey.trim()}`).toString("base64")}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+          RqUID: randomUUID(),
+        },
+        providerSpecificData
+      ),
+      body: new URLSearchParams({ scope: "SALUTE_SPEECH_PERS" }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (
+      response.ok &&
+      payload &&
+      typeof payload === "object" &&
+      typeof (payload as { access_token?: unknown }).access_token === "string"
+    ) {
+      return { valid: true, error: null };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { valid: false, error: "Invalid SaluteSpeech OAuth credentials" };
+    }
+    return { valid: false, error: `Validation failed: ${response.status}` };
+  } catch (error: unknown) {
+    return toValidationErrorResult(error);
+  }
+}
+
+export async function validateInferenceShProvider({ apiKey, providerSpecificData = {} }: any) {
+  try {
+    const response = await validationRead("https://api.inference.sh/v1/tasks", {
+      method: "GET",
+      headers: applyCustomUserAgent(
+        {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        providerSpecificData
+      ),
     });
     if (response.ok) return { valid: true, error: null };
     if (response.status === 401 || response.status === 403) {

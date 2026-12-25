@@ -932,6 +932,7 @@ export const validateProviderApiKeySchema = z
     accessKeyId: z.string().trim().max(500).optional(),
     sessionToken: z.string().trim().max(5000).optional(),
     cx: z.string().trim().max(500).optional(),
+    clientId: z.string().trim().max(500).optional(),
     runtimeKey: z.string().trim().max(65_536).optional(),
     tunnelId: z.string().trim().max(128).optional(),
     connectorName: z.string().trim().max(200).optional(),
@@ -940,6 +941,13 @@ export const validateProviderApiKeySchema = z
     accountId: z.string().trim().max(200).optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.provider === "salutespeech" && !data.clientId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "SaluteSpeech OAuth client ID is required",
+        path: ["clientId"],
+      });
+    }
     if (data.projectId !== undefined) {
       const schema =
         data.provider === "jamaibase" ? jamaiBaseProjectIdSchema : googleCloudProjectIdSchema;

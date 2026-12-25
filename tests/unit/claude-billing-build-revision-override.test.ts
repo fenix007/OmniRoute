@@ -57,7 +57,7 @@ test("a malformed override is ignored rather than put on the wire", async () => 
 });
 
 test("captured pin constants stay fixed so snapshot readers can detect drift", () => {
-  assert.equal(CLAUDE_CODE_CLIENT_VERSION, "2.1.347");
+  assert.equal(CLAUDE_CODE_CLIENT_VERSION, "2.1.358");
   assert.equal(CLAUDE_CODE_CLIENT_BUILD_REVISION, "fc7");
   assert.equal(
     CLAUDE_CODE_CLIENT_BILLING_VERSION,
@@ -84,7 +84,7 @@ test("overriding only the version still appends the pinned revision", async () =
 
 test("with no overrides the billing version is exactly the captured pin pair", async () => {
   await withEnv({ [ENV_VERSION]: undefined, [ENV_REVISION]: undefined }, () => {
-    assert.equal(getClaudeCodeClientBillingVersion(), "2.1.347.fc7");
+    assert.equal(getClaudeCodeClientBillingVersion(), "2.1.358.fc7");
     assert.equal(getDefaultClaudeCodeBuildRevision(), "fc7");
   });
 });

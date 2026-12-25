@@ -91,12 +91,15 @@ export function buildPplxHeaders(
 // while mode:"copilot" + the same preference → {"mode":"COPILOT",
 // "display_model":"claude50sonnet"} and a normal stream. Same for every other
 // catalog model, so "search" breaks the whole catalog, not just one entry.
+export const RESEARCH_MODE = "deep research";
+
 export const MODEL_MAP: Record<string, [string, string]> = {
   // pplx-auto/pplx-sonar were already on "copilot" (with "search", pplx-sonar maps to
   // "experimental" — that model no longer streams answer-text blocks for many
   // sessions → empty content, issue #6955).
   "pplx-auto": ["copilot", "pplx_pro"],
   "pplx-sonar": ["copilot", "turbo"],
+  "pplx-deep-research": [RESEARCH_MODE, "pplx_alpha"],
   "pplx-gpt-5.6-terra": ["copilot", "gpt56_terra"],
   "pplx-gpt-5.6-sol": ["copilot", "gpt56_sol"],
   "pplx-gemini": ["copilot", "gemini37flash"],
@@ -790,6 +793,19 @@ function extractPlanGoalDescriptions(block: PplxBlock): string[] {
   return out;
 }
 
+export const PPLX_LOGGED_OUT_ERROR_CODE = "session_logged_out";
+
+/** Detect logged_out / fraud_authwall / LOGIN upsells indicating an expired session cookie. */
+export function isSignInUpsell(upsell: PplxUpsellInformation | undefined): boolean {
+  if (!upsell) return false;
+  const name = String(upsell.name || "");
+  return (
+    /^logged_out|authwall/i.test(name) ||
+    String(upsell.upsell_type || "").toUpperCase() === "LOGIN" ||
+    /LOGIN/i.test(String(upsell.cta || ""))
+  );
+}
+
 export interface PplxQuotaError {
   message: string;
   errorCode: string;
@@ -860,6 +876,16 @@ export async function* extractContent(
 
     if (event.backend_uuid) backendUuid = event.backend_uuid;
     if (event.text) lastEventText = event.text;
+    if (isSignInUpsell(event.upsell_information)) {
+      yield {
+        error:
+          "Perplexity session is logged out — the session cookie is expired or invalid. Re-paste your __Secure-next-auth.session-token.",
+        errorCode: PPLX_LOGGED_OUT_ERROR_CODE,
+        done: true,
+        backendUuid: backendUuid ?? undefined,
+      };
+      return;
+    }
     if (event.upsell_information) lastUpsell = event.upsell_information;
 
     const blocks = event.blocks ?? [];

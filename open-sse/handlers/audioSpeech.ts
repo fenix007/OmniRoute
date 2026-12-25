@@ -32,6 +32,7 @@ import { handleFishAudioSpeech } from "../executors/fishAudioTts.ts";
 import { handleDashscopeTtsSpeech } from "../executors/dashscopeTts.ts";
 import { handleVercelGatewaySpeech } from "../executors/vercelGatewayTts.ts";
 import { errorResponse } from "../utils/error.ts";
+import { safeOutboundFetch } from "@/shared/network/safeOutboundFetch";
 import {
   ASSIGNED_PROXY_UNAVAILABLE,
   runWithAssignedConnectionProxy,
@@ -415,6 +416,124 @@ async function handleElevenLabsSpeech(providerConfig, body, modelId, token) {
   }
 
   return audioStreamResponse(res);
+}
+
+function isInferenceShObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function getInferenceShString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function getInferenceShAudioUrl(task: unknown): string | null {
+  if (!isInferenceShObject(task) || !isInferenceShObject(task.output)) return null;
+  const audio = task.output.audio;
+  if (typeof audio !== "string" || !audio.trim()) return null;
+  try {
+    const url = new URL(audio);
+    return url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInferenceShTaskTerminal(task: unknown): boolean {
+  if (!isInferenceShObject(task)) return true;
+  const status = task.status;
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === 10 ||
+    status === 11 ||
+    status === 12
+  );
+}
+
+function getInferenceShTask(taskEnvelope: unknown): Record<string, unknown> | null {
+  const task =
+    isInferenceShObject(taskEnvelope) && "data" in taskEnvelope ? taskEnvelope.data : taskEnvelope;
+  return isInferenceShObject(task) ? task : null;
+}
+
+async function handleInferenceShOmniVoiceSpeech(providerConfig, body, modelId, token) {
+  const voice = getInferenceShString(body.voice);
+  const input: Record<string, unknown> = { text: body.input };
+  if (voice && voice.toLowerCase() !== "alloy") input.instruct = voice;
+
+  const speed = Number(body.speed);
+  if (Number.isFinite(speed) && speed >= 0.25 && speed <= 4) input.speed = speed;
+
+  const taskResponse = await safeOutboundFetch(`${providerConfig.baseUrl}/apps/run`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...buildAuthHeaders(providerConfig, token),
+    },
+    body: JSON.stringify({
+      app: `infsh/${modelId}`,
+      input,
+    }),
+    allowRedirect: false,
+    guard: "public-only",
+    retry: false,
+    timeoutMs: 120000,
+  });
+
+  if (!taskResponse.ok) {
+    return upstreamErrorResponse(taskResponse, await taskResponse.text());
+  }
+
+  let task = getInferenceShTask(await taskResponse.json());
+  for (
+    let attempt = 0;
+    task && !getInferenceShAudioUrl(task) && !isInferenceShTaskTerminal(task);
+    attempt++
+  ) {
+    const taskId = getInferenceShString(task.id);
+    if (!taskId || attempt >= 240) break;
+
+    if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, 500));
+    const pollResponse = await safeOutboundFetch(
+      `${providerConfig.baseUrl}/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: "GET",
+        headers: buildAuthHeaders(providerConfig, token),
+        allowRedirect: false,
+        guard: "public-only",
+        retry: false,
+        timeoutMs: 120000,
+      }
+    );
+
+    if (!pollResponse.ok) {
+      return upstreamErrorResponse(pollResponse, await pollResponse.text());
+    }
+    task = getInferenceShTask(await pollResponse.json());
+  }
+
+  const audioUrl = getInferenceShAudioUrl(task);
+  if (!audioUrl) {
+    const errText =
+      (isInferenceShObject(task) && getInferenceShString(task.error)) ||
+      "Inference.sh OmniVoice task did not return an audio URL";
+    return audioErrorResponse(502, errText);
+  }
+
+  const audioRes = await safeOutboundFetch(audioUrl, {
+    method: "GET",
+    allowRedirect: false,
+    guard: "public-only",
+    retry: false,
+    timeoutMs: 120000,
+  });
+
+  if (!audioRes.ok) {
+    return upstreamErrorResponse(audioRes, await audioRes.text());
+  }
+
+  return audioStreamResponse(audioRes, audioRes.headers.get("content-type") || "audio/wav");
 }
 
 /**
@@ -1127,6 +1246,10 @@ async function handleAudioSpeech({
 
     if (providerConfig.format === "elevenlabs") {
       return handleElevenLabsSpeech(providerConfig, body, modelId, token);
+    }
+
+    if (providerConfig.format === "inference-sh-omnivoice") {
+      return handleInferenceShOmniVoiceSpeech(providerConfig, body, modelId, token);
     }
 
     if (providerConfig.format === "nvidia-tts") {
