@@ -119,9 +119,11 @@ async function handleConnection(socket: WebSocket, request: IncomingMessage): Pr
       initializing = true;
       try {
         const credentials = await getConnectionCredentials(session.connectionId);
-        if (!credentials) throw new Error("No active SaluteSpeech connection");
+        if (!credentials || !("connectionId" in credentials) || !credentials.connectionId) {
+          throw new Error("No active SaluteSpeech connection");
+        }
         recognition = await openSaluteSpeechLiveRecognition({
-          credentials,
+          credentials: credentials as Parameters<typeof openSaluteSpeechLiveRecognition>[0]["credentials"],
           language: session.language,
           model: session.model,
           sampleRate: start.sampleRate,

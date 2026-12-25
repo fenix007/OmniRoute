@@ -557,13 +557,13 @@ export function buildTargetTimeoutRunner(deps: {
       });
     }
 
-    let firstSelectedConnectionId: string | null = null;
+    const selectedState: { connectionId: string | null } = { connectionId: null };
     const callerOnSelected = target?.onConnectionSelected;
     const firstTarget: SingleModelTarget | undefined = retryCodexAccountOnTimeout
       ? ({
           ...(target ?? {}),
           onConnectionSelected: (connectionId: string) => {
-            firstSelectedConnectionId = connectionId;
+            selectedState.connectionId = connectionId;
             callerOnSelected?.(connectionId);
           },
         } as SingleModelTarget)
@@ -582,6 +582,7 @@ export function buildTargetTimeoutRunner(deps: {
       target && "connectionId" in target && Boolean(target.connectionId);
     const parentAborted =
       outerRequestSignal?.aborted === true || target?.modelAbortSignal?.aborted === true;
+    const firstSelectedConnectionId = selectedState.connectionId;
 
     if (
       !retryCodexAccountOnTimeout ||

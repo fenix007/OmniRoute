@@ -102,7 +102,7 @@ async function postHandler(request: any) {
       keyScope.allowedConnections,
       modelInfo.model
     );
-    if (!credentials || isCredentialDiagnosticSentinel(credentials)) {
+    if (!credentials || isCredentialDiagnosticSentinel(credentials) || !("connectionId" in credentials)) {
       return estimated;
     }
 
@@ -110,7 +110,7 @@ async function postHandler(request: any) {
     // The provider-side count is a real upstream call — it must honor the
     // connection's proxy assignment exactly like chat execution does.
     const proxyInfo = await safeResolveProxy(
-      credentials.connectionId,
+      typeof credentials.connectionId === "string" ? credentials.connectionId : null,
       undefined,
       modelInfo.provider
     );
@@ -118,7 +118,7 @@ async function postHandler(request: any) {
       executor?.countTokens?.({
         model: modelInfo.model,
         body,
-        credentials,
+        credentials: credentials as Parameters<NonNullable<typeof executor.countTokens>>[0]["credentials"],
         log,
       })
     );

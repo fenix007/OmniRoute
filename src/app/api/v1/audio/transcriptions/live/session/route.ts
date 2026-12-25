@@ -52,14 +52,18 @@ export async function POST(request: Request) {
     policy.apiKeyInfo?.allowedConnections ?? null,
     parsed.data.model
   );
-  if (!credentials?.connectionId) {
+  const connectionId =
+    credentials && "connectionId" in credentials && typeof credentials.connectionId === "string"
+      ? credentials.connectionId
+      : null;
+  if (!connectionId) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "No active SaluteSpeech connection");
   }
 
   try {
     const session = await createLiveSttSession({
       apiKeyId: policy.apiKeyInfo?.id ?? null,
-      connectionId: credentials.connectionId,
+      connectionId,
       origin,
       language: parsed.data.language,
       model: parsed.data.model,

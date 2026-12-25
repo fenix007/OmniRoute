@@ -718,7 +718,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     );
     const { models: fetchedModels, freeFilterEmpty } = selectModelsForImport(
       logProvider,
-      allFetchedModels,
+      allFetchedModels as Parameters<typeof selectModelsForImport>[1],
       importFreeOnly
     );
     const {

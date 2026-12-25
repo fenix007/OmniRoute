@@ -171,7 +171,7 @@ export function assembleStreamingPipeline(
   const onFailClosed = enforceAnon
     ? () => {
         try {
-          args.streamController.abort(new Error("guardrail_fail_closed"));
+          args.streamController.abort();
         } catch {}
       }
     : undefined;

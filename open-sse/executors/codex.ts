@@ -1063,7 +1063,10 @@ export class CodexExecutor extends BaseExecutor {
           transport: "http",
         });
         observer.setRequestClass(
-          describeCodexRequestClass(httpResult.transformedBody ?? nextInput.body, nextInput.model)
+          describeCodexRequestClass(
+            (httpResult as { transformedBody?: unknown }).transformedBody ?? nextInput.body,
+            nextInput.model
+          )
         );
         observer.armSlowStart(codexSlowStartThresholdMs());
         (httpResult as { response: Response }).response = observeCodexSseResponse(

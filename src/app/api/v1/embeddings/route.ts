@@ -105,9 +105,9 @@ async function postHandler(request, _context) {
     try {
       assertAnonGuardrailsRegistered();
       const preCall = await guardrailRegistry.runPreCallHooks(effectiveBody, {
-        apiKeyInfo: (apiKeyMeta ?? null) as Record<string, unknown> | null,
+        apiKeyInfo: (apiKeyMeta ?? null) as unknown as Record<string, unknown> | null,
         disabledGuardrails: resolveDisabledGuardrails({
-          apiKeyInfo: (apiKeyMeta ?? null) as Record<string, unknown> | null,
+          apiKeyInfo: (apiKeyMeta ?? null) as unknown as Record<string, unknown> | null,
           body: effectiveBody,
           headers: request.headers,
           guardrailPolicy,
