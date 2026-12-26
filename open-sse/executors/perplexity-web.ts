@@ -26,6 +26,7 @@ import { formatTranslatedStreamError } from "../utils/streamErrorFormat.ts";
 import {
   PPLX_SSE_ENDPOINT,
   PPLX_STREAM_EOF_SYMBOL,
+  PPLX_LOGGED_OUT_ERROR_CODE,
   MODEL_MAP,
   THINKING_MAP,
   cleanResponse,
@@ -35,7 +36,51 @@ import {
   buildQuery,
   extractContent,
   sseChunk,
+  type ContentChunk,
 } from "./perplexity-web/protocol.ts";
+
+function resolvePplxEndpoint(): string {
+  const override = process.env.OMNIROUTE_PPLX_SSE_ENDPOINT?.trim();
+  return override || PPLX_SSE_ENDPOINT;
+}
+
+function buildClassifiedPerplexityErrorResponse(chunk: ContentChunk): Response | null {
+  if (!chunk.error) return null;
+  const isLoggedOut = chunk.errorCode === PPLX_LOGGED_OUT_ERROR_CODE;
+  const isQuota =
+    chunk.errorCode === "quota_exhausted" ||
+    /quota exhausted/i.test(chunk.error) ||
+    (typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0);
+  if (!isLoggedOut && !isQuota) return null;
+
+  const status = isQuota ? 429 : 401;
+  const code = isQuota ? "quota_exhausted" : PPLX_LOGGED_OUT_ERROR_CODE;
+  const type = isQuota ? "quota_exhausted" : "upstream_error";
+  const errBody: Record<string, unknown> = {
+    message: sanitizePerplexityUpstreamError(chunk.error),
+    type,
+    code,
+  };
+  if (isQuota && typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0) {
+    errBody.reset_seconds = chunk.resetSeconds;
+  }
+  const respHeaders: Record<string, string> = { "Content-Type": "application/json" };
+  if (isQuota && typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0) {
+    respHeaders["Retry-After"] = String(chunk.resetSeconds);
+  }
+  return new Response(JSON.stringify({ error: errBody }), { status, headers: respHeaders });
+}
+
+type PrefetchedChunkStep =
+  | { kind: "result"; value: IteratorResult<ContentChunk> }
+  | { kind: "error"; error: unknown };
+
+interface PeekedContentStream {
+  contentIterator: AsyncIterator<ContentChunk>;
+  streamAbortController: AbortController;
+  removeInputAbortListener: () => void;
+  firstStep: PrefetchedChunkStep;
+}
 
 const PPLX_PUBLIC_UPSTREAM_ERROR = "Perplexity upstream error";
 
@@ -118,33 +163,29 @@ function sessionStore(
 }
 
 function buildStreamingResponse(
-  eventStream: ReadableStream<Uint8Array>,
+  peeked: PeekedContentStream,
   model: string,
   cid: string,
   created: number,
   history: Array<{ role: string; content: string }>,
-  currentMsg: string,
-  signal?: AbortSignal | null
+  currentMsg: string
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  const streamAbortController = new AbortController();
-  const forwardInputAbort = () =>
-    streamAbortController.abort(signal?.reason ?? "perplexity_request_aborted");
-  if (signal?.aborted) forwardInputAbort();
-  else signal?.addEventListener("abort", forwardInputAbort, { once: true });
-  let inputAbortListenerAttached = Boolean(signal && !signal.aborted);
-  const removeInputAbortListener = () => {
-    if (!inputAbortListenerAttached) return;
-    inputAbortListenerAttached = false;
-    signal?.removeEventListener("abort", forwardInputAbort);
-  };
+  const { contentIterator, streamAbortController, removeInputAbortListener } = peeked;
+  let prefetchedStep: PrefetchedChunkStep | null = peeked.firstStep;
   const abortEventStream = (reason: unknown) => {
     removeInputAbortListener();
     if (!streamAbortController.signal.aborted) streamAbortController.abort(reason);
   };
-  const contentIterator = extractContent(eventStream, streamAbortController.signal)[
-    Symbol.asyncIterator
-  ]();
+  const nextChunk = async (): Promise<IteratorResult<ContentChunk>> => {
+    if (prefetchedStep) {
+      const step = prefetchedStep;
+      prefetchedStep = null;
+      if (step.kind === "error") throw step.error;
+      return step.value;
+    }
+    return contentIterator.next();
+  };
   let fullAnswer = "";
   let respBackendUuid: string | null = null;
   let roleEmitted = false;
@@ -224,7 +265,7 @@ function buildStreamingResponse(
       if (finished) return;
 
       try {
-        const next = await contentIterator.next();
+        const next = await nextChunk();
         if (streamAbortController.signal.aborted) {
           finished = true;
           controller.close();
@@ -347,53 +388,61 @@ function buildStreamingResponse(
 }
 
 async function buildNonStreamingResponse(
-  eventStream: ReadableStream<Uint8Array>,
+  peeked: PeekedContentStream,
   model: string,
   cid: string,
   created: number,
   history: Array<{ role: string; content: string }>,
-  currentMsg: string,
-  signal?: AbortSignal | null
+  currentMsg: string
 ): Promise<Response> {
   let fullAnswer = "";
   let respBackendUuid: string | null = null;
   const thinkingParts: string[] = [];
 
-  for await (const chunk of extractContent(eventStream, signal)) {
-    if (chunk.backendUuid) respBackendUuid = chunk.backendUuid;
-    if (chunk.error) {
-      // Quota exhaustion → 429 + reset_seconds so OmniRoute marks rate_limited_until
-      // and VibeProxy limit badges / rotation skip parse the same shape as model_cooldown.
-      const isQuota =
-        chunk.errorCode === "quota_exhausted" ||
-        /quota exhausted/i.test(chunk.error) ||
-        (typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0);
-      const status = isQuota ? 429 : 502;
-      const code = toPublicPerplexityErrorCode(chunk.errorCode, isQuota);
-      const type = isQuota ? "quota_exhausted" : "upstream_error";
-      const errBody: Record<string, unknown> = {
-        message: sanitizePerplexityUpstreamError(chunk.error),
-        type,
-        code,
-      };
-      if (typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0) {
-        errBody.reset_seconds = chunk.resetSeconds;
+  const { contentIterator, removeInputAbortListener } = peeked;
+  let prefetchedStep: PrefetchedChunkStep | null = peeked.firstStep;
+
+  try {
+    while (true) {
+      let next: IteratorResult<ContentChunk>;
+      if (prefetchedStep) {
+        const step = prefetchedStep;
+        prefetchedStep = null;
+        if (step.kind === "error") throw step.error;
+        next = step.value;
+      } else {
+        next = await contentIterator.next();
       }
-      const respHeaders: Record<string, string> = { "Content-Type": "application/json" };
-      if (typeof chunk.resetSeconds === "number" && chunk.resetSeconds > 0) {
-        respHeaders["Retry-After"] = String(chunk.resetSeconds);
+      if (next.done) break;
+      const chunk = next.value;
+      if (chunk.backendUuid) respBackendUuid = chunk.backendUuid;
+      if (chunk.error) {
+        const classified = buildClassifiedPerplexityErrorResponse(chunk);
+        if (classified) return classified;
+        const code = toPublicPerplexityErrorCode(chunk.errorCode, false);
+        const errBody: Record<string, unknown> = {
+          message: sanitizePerplexityUpstreamError(chunk.error),
+          type: "upstream_error",
+          code,
+        };
+        return new Response(JSON.stringify({ error: errBody }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
       }
-      return new Response(JSON.stringify({ error: errBody }), { status, headers: respHeaders });
+      if (chunk.thinking) {
+        thinkingParts.push(chunk.thinking);
+        continue;
+      }
+      if (chunk.done) {
+        fullAnswer = chunk.answer || fullAnswer;
+        break;
+      }
+      if (chunk.answer) fullAnswer = chunk.answer;
     }
-    if (chunk.thinking) {
-      thinkingParts.push(chunk.thinking);
-      continue;
-    }
-    if (chunk.done) {
-      fullAnswer = chunk.answer || fullAnswer;
-      break;
-    }
-    if (chunk.answer) fullAnswer = chunk.answer;
+  } finally {
+    removeInputAbortListener();
+    void contentIterator.return?.(undefined).catch(() => undefined);
   }
 
   fullAnswer = cleanResponse(fullAnswer);
@@ -551,9 +600,10 @@ export class PerplexityWebExecutor extends BaseExecutor {
     // Perplexity sits behind Cloudflare Enterprise which pins JA3/JA4 to a real
     // browser handshake; Node's fetch() is challenged with a 403 page from
     // VPS/datacenter IPs even with a valid cookie (issue #2459).
+    const endpoint = resolvePplxEndpoint();
     let response: TlsFetchResult;
     try {
-      response = await tlsFetchPerplexity(PPLX_SSE_ENDPOINT, {
+      response = await tlsFetchPerplexity(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(pplxBody),
@@ -576,7 +626,7 @@ export class PerplexityWebExecutor extends BaseExecutor {
         }),
         { status: 502, headers: { "Content-Type": "application/json" } }
       );
-      return { response: errResp, url: PPLX_SSE_ENDPOINT, headers, transformedBody: pplxBody };
+      return { response: errResp, url: endpoint, headers, transformedBody: pplxBody };
     }
 
     const sink = currentAppliedProxySink();
@@ -662,6 +712,57 @@ export class PerplexityWebExecutor extends BaseExecutor {
       );
     }
 
+    // Peek the first chunk before committing HTTP 200 SSE so logged-out cookies
+    // (401 session_logged_out) and quota upsells (429 quota_exhausted) surface as
+    // classified HTTP errors for immediate failover/cooldown instead of 502 retries.
+    const streamAbortController = new AbortController();
+    const forwardInputAbort = () =>
+      streamAbortController.abort(signal?.reason ?? "perplexity_request_aborted");
+    if (signal?.aborted) forwardInputAbort();
+    else signal?.addEventListener("abort", forwardInputAbort, { once: true });
+    let inputAbortListenerAttached = Boolean(signal && !signal.aborted);
+    const removeInputAbortListener = () => {
+      if (!inputAbortListenerAttached) return;
+      inputAbortListenerAttached = false;
+      signal?.removeEventListener("abort", forwardInputAbort);
+    };
+    const contentIterator = extractContent(response.body, streamAbortController.signal)[
+      Symbol.asyncIterator
+    ]();
+    let firstStep: PrefetchedChunkStep;
+    try {
+      firstStep = { kind: "result", value: await contentIterator.next() };
+    } catch (error) {
+      firstStep = { kind: "error", error };
+    }
+
+    if (firstStep.kind === "result" && !firstStep.value.done && firstStep.value.value.error) {
+      const classified = buildClassifiedPerplexityErrorResponse(firstStep.value.value);
+      if (classified) {
+        if (firstStep.value.value.errorCode === PPLX_LOGGED_OUT_ERROR_CODE) {
+          log?.warn?.("PPLX-WEB", "Session cookie is logged out");
+        }
+        removeInputAbortListener();
+        if (!streamAbortController.signal.aborted) {
+          streamAbortController.abort("perplexity_pre_content_error");
+        }
+        void contentIterator.return?.(undefined).catch(() => undefined);
+        return {
+          response: classified,
+          url: endpoint,
+          headers,
+          transformedBody: pplxBody,
+        };
+      }
+    }
+
+    const peeked: PeekedContentStream = {
+      contentIterator,
+      streamAbortController,
+      removeInputAbortListener,
+      firstStep,
+    };
+
     // Build OpenAI-compatible response
     const cid = `chatcmpl-pplx-${crypto.randomUUID().slice(0, 12)}`;
     const created = Math.floor(Date.now() / 1000);
@@ -674,13 +775,12 @@ export class PerplexityWebExecutor extends BaseExecutor {
     let finalResponse: Response;
     if (hasTools) {
       const bufferedJson = await buildNonStreamingResponse(
-        response.body,
+        peeked,
         model,
         cid,
         created,
         parsed.history,
-        parsed.currentMsg,
-        signal
+        parsed.currentMsg
       );
       finalResponse = await buildToolModeResponse(bufferedJson, requestedTools, stream, {
         cid,
@@ -690,13 +790,12 @@ export class PerplexityWebExecutor extends BaseExecutor {
       });
     } else if (stream) {
       const sseStream = buildStreamingResponse(
-        response.body,
+        peeked,
         model,
         cid,
         created,
         parsed.history,
-        parsed.currentMsg,
-        signal
+        parsed.currentMsg
       );
       finalResponse = new Response(sseStream, {
         status: 200,
@@ -708,19 +807,18 @@ export class PerplexityWebExecutor extends BaseExecutor {
       });
     } else {
       finalResponse = await buildNonStreamingResponse(
-        response.body,
+        peeked,
         model,
         cid,
         created,
         parsed.history,
-        parsed.currentMsg,
-        signal
+        parsed.currentMsg
       );
     }
 
     return {
       response: finalResponse,
-      url: PPLX_SSE_ENDPOINT,
+      url: endpoint,
       headers,
       transformedBody: pplxBody,
     };
