@@ -216,7 +216,7 @@ test("handleResponsesCore strips previous_response_id by default and handles emp
   assert.equal(call.body.stream, true);
 });
 
-test("handleResponsesCore preserves store for Codex responses when connection opt-in is enabled", async () => {
+test("handleResponsesCore forces store=false for Codex OAuth even when connection opt-in is enabled", async () => {
   const { call, result } = await invokeResponsesCore({
     body: {
       model: "gpt-5.3-codex",
@@ -235,10 +235,10 @@ test("handleResponsesCore preserves store for Codex responses when connection op
   });
 
   assert.equal(result.success, true);
-  // When openaiStoreEnabled=true, the request keeps previous_response_id and
-  // store=true so the upstream Codex Responses session continues from prior turn.
+  // Native Codex OAuth rejects store=true ("Store must be set to false"), so a
+  // persisted opt-in cannot override the OAuth credential class.
   assert.equal(call.body.previous_response_id, "resp_prev_store");
-  assert.equal(call.body.store, true);
+  assert.equal(call.body.store, false);
   assert.equal(call.body.stream, true);
 });
 

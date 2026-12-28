@@ -509,6 +509,7 @@ test("CodexExecutor.transformRequest preserves store-enabled responses state whe
 
   const result = executor.transformRequest("gpt-5.3-codex", body, false, {
     requestEndpointPath: "/responses",
+    apiKey: "sk-codex-test",
     providerSpecificData: {
       openaiStoreEnabled: true,
       requestDefaults: { serviceTier: "priority" },
