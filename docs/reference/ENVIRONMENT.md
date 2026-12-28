@@ -2285,3 +2285,22 @@ Used by `scripts/cli/omniroute-media-mcp.mjs`. Set these in the local tool proce
 | Variable | Default | Source File | Description |
 | --- | --- | --- | --- |
 | `OMNIROUTE_SESSION_TTL_MIN` | `15` | `open-sse/services/sessionManager.ts` | Idle TTL in minutes for the in-memory session map. Governs sticky connection reuse (`getSessionConnection`) and the active-sessions views; raising it keeps a session pinned to its connection longer. Read once at startup. Blank, non-numeric or `<= 0` values fall back to the default. |
+
+## Fork runtime and Live STT controls
+
+| Variable | Default | Source File | Description |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_OMNIROUTE_FORK_VERSION` | unset | `src/lib/system/forkVersionCheck.ts` | Optional fork release label displayed in the dashboard version badge. |
+| `OMNIROUTE_GROUP_READABLE_STATE` | `false` | `src/lib/db/filePermissions.ts` | When set to `true`, keeps `server.env`, SQLite state files, and `call_logs` artifacts group-readable (`0640`/`0750`, zero world bits) for co-located reader containers. |
+| `OMNIROUTE_STREAM_DEFAULT_MODE` | `legacy` | `open-sse/utils/aiSdkCompat.ts` | Deployment-wide default stream mode (`legacy`, `json`, or `sse`) when clients omit the `stream` flag. |
+| `OMNIROUTE_CODEX_RESET_CREDITS_FAILURE_BACKOFF_MS` | `300000` | `src/lib/usage/codexResetCredits.ts` | Failure backoff duration in milliseconds after failed Codex reset-credits requests (capped at `3600000`). |
+| `OMNIROUTE_PPLX_SSE_ENDPOINT` | unset | `open-sse/executors/perplexity-web.ts` | Optional Perplexity Web SSE endpoint override for isolated staging verification. |
+| `OMNIROUTE_ENABLE_LIVE_STT` | enabled (`!= "0"`) | `src/server/liveStt/server.ts` | Controls startup of the SaluteSpeech Live STT WebSocket sidecar (`0` disables it). |
+| `LIVE_STT_HOST` | `127.0.0.1` | `src/server/liveStt/server.ts` | Bind host for the SaluteSpeech Live STT WebSocket sidecar. |
+| `LIVE_STT_PORT` | `20133` | `src/server/liveStt/server.ts` | Bind port for the SaluteSpeech Live STT WebSocket sidecar and standalone WS proxy target. |
+| `LIVE_STT_TOKEN_SECRET` | unset | `src/lib/liveStt/session.ts` | Dedicated signing secret for short-lived SaluteSpeech Live STT session JWTs. |
+| `LIVE_STT_SESSION_TTL_SECONDS` | `60` | `src/lib/liveStt/session.ts` | Lifetime in seconds of ephemeral Live STT session tokens (capped at `300`). |
+| `LIVE_STT_MAX_CONCURRENT_SESSIONS` | `5` | `src/server/liveStt/server.ts` | Maximum concurrent active Live STT WebSocket sessions. |
+| `LIVE_STT_MAX_SESSION_SECONDS` | `300` | `src/server/liveStt/server.ts` | Maximum duration in seconds for a single Live STT session. |
+| `LIVE_STT_MAX_AUDIO_CHUNK_BYTES` | `65536` | `src/server/liveStt/server.ts` | Maximum WebSocket payload size in bytes per Live STT audio frame. |
+| `LIVE_STT_MAX_SESSION_AUDIO_BYTES` | `10485760` | `src/server/liveStt/server.ts` | Maximum total audio payload in bytes accepted per Live STT session. |
