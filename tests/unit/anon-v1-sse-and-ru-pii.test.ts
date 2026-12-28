@@ -290,12 +290,18 @@ test("enforce_anon SSE survives binary and malformed UTF-8 sequences without lea
 
 // ── 5. Sanitizer error after N chunks -> exact 3 protocol terminal error frames ──
 
+type SseFailClosedPayload = {
+  type?: string;
+  response?: { status?: string; error?: { code?: string } };
+  error?: { type?: string; code?: string };
+};
+
 for (const protocolCase of [
   {
     name: "/anon/v1/responses (openai-responses)",
     format: "openai-responses",
     expectEvent: "event: response.failed\n",
-    assertPayload: (data: Record<string, any>) => {
+    assertPayload: (data: SseFailClosedPayload) => {
       assert.equal(data.type, "response.failed");
       assert.equal(data.response?.status, "failed");
       assert.equal(data.response?.error?.code, "guardrail_fail_closed");
@@ -305,7 +311,7 @@ for (const protocolCase of [
     name: "/anon/v1/messages (claude)",
     format: "claude",
     expectEvent: "event: error\n",
-    assertPayload: (data: Record<string, any>) => {
+    assertPayload: (data: SseFailClosedPayload) => {
       assert.equal(data.type, "error");
       assert.equal(data.error?.type, "api_error");
       assert.equal(data.error?.code, "guardrail_fail_closed");
@@ -315,7 +321,7 @@ for (const protocolCase of [
     name: "/anon/v1/chat/completions (openai)",
     format: "openai",
     expectEvent: null,
-    assertPayload: (data: Record<string, any>) => {
+    assertPayload: (data: SseFailClosedPayload) => {
       assert.equal(data.error?.code, "guardrail_fail_closed");
       assert.equal(data.error?.type, "server_error");
     },

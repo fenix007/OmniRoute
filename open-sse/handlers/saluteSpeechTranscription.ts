@@ -197,7 +197,6 @@ export async function transcribeWithSaluteSpeech({
   }
 
   const accessToken = await getAccessToken(credentialsInput);
-  const providerData = credentialsInput.providerSpecificData;
   const host = DEFAULT_GRPC_HOST;
   const languageValue = formData.get("language");
   const language =
