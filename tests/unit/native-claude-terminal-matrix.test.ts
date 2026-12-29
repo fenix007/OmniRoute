@@ -59,6 +59,7 @@ for (const mode of ["translate", "passthrough"]) {
   for (const [label, wire] of [
     ["before delta", start + delta],
     ["after delta", start + delta + end],
+    ["after delta, then [DONE]", start + delta + end + "data: [DONE]\n\n"],
   ]) {
     test(`${mode} cut stream ${label} publishes no success terminal`, async () => {
       const r = await run(mode, wire);

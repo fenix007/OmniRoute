@@ -55,12 +55,12 @@ import { calculateCost } from "@/lib/usage/costCalculator";
 import { buildOmniRouteSseMetadataComment } from "@/domain/omnirouteResponseMeta";
 import { sseCommentsEnabled } from "./sseHeartbeat.ts";
 import { createStructuredSSECollector } from "./streamPayloadCollector.ts";
+import { FETCH_BODY_TIMEOUT_MS, HTTP_STATUS } from "../config/constants.ts";
 import {
-  FETCH_BODY_TIMEOUT_MS,
-  HTTP_STATUS,
-  RESPONSES_DEFERRED_COMPLETION_GRACE_MS,
-} from "../config/constants.ts";
-import { resolveStreamIdleTimeoutMs } from "./streamIdleTimeout.ts";
+  createIdleClock,
+  createUsageGrace,
+  resolveStreamIdleTimeoutMs,
+} from "./streamIdleTimeout.ts";
 import {
   OMIT_STREAMING_CHUNK_MARKER,
   isResponsesCommentaryMessageItem,
@@ -85,9 +85,11 @@ import {
   type StreamFailurePayload,
 } from "./streamErrorFormat.ts";
 import { createBareSseErrorBuffer } from "./bareSseError.ts";
+import { createBareErrorGuard } from "./bareErrorGuard.ts";
 import { createStreamFailureAborter, clearIdleTimerOnError } from "./streamFailureBoundary.ts";
 import { buildStreamFailureSnapshot } from "./streamFailureSnapshot.ts";
 import { nativeFinishFailure, readPassthroughChatId } from "./streamPassthroughFinish.ts";
+import { createPassthroughEof, mergeClaudePassthroughUsage } from "./streamPassthroughEof.ts";
 import { createReasoningStreamObserver } from "./responsesReasoningObservation.ts";
 import { recordToolLatency } from "../services/toolLatencyTracker.ts";
 import { extractToolSchemaMap } from "../translator/response/openai-responses/toolSchemas.ts";
@@ -307,8 +309,6 @@ type TranslateState = ReturnType<typeof initState> & {
   /** openai-to-claude: finish chunk parked until a usage chunk arrives or the stream ends. */
   pendingClaudeFinishChoice?: unknown;
 };
-
-type UsageTokenRecord = Record<string, number>;
 
 /** Calls of a Claude client summary, as chat tool calls: the exact calls the client received. */
 function toolCallsFromClaudeSummary(summary: unknown): ToolCall[] {
@@ -1144,6 +1144,7 @@ export function createSSEStream(options: StreamOptions = {}) {
   let passthroughFinishReason: string | null = null;
   /** Passthrough: a terminal event (finish reason, [DONE], response.completed, message_stop) was seen */
   let passthroughSawTerminalEvent = false;
+  const tailEof = createPassthroughEof(shouldEmitDoneTerminator || clientExpectsResponsesStream);
   /** Passthrough: the newest `data:` payload was not JSON and no valid payload followed it */
   let passthroughUnparsableDataTail = false;
   /**
@@ -1289,6 +1290,13 @@ export function createSSEStream(options: StreamOptions = {}) {
   /** Translate: usage already reached the client, or no trailing usage chunk applies. */
   let translateForwardedUsage = sourceFormat !== FORMATS.OPENAI || !shouldEmitDoneTerminator;
   let lastTranslatedUsage: unknown;
+  const noteTailPayload = (payload: unknown) => {
+    const tail = tailEof.readTail(payload, usage, clientExpectsClaudeStream);
+    usage = tail.usage;
+    passthroughSawTerminalEvent ||= tail.terminal;
+    passthroughSawFinishReason ||= tail.finished;
+    passthroughForwardedUsage ||= tail.forwarded;
+  };
   // Passthrough Responses SSE: snapshots of items seen via `response.output_item.done`,
   // used to backfill `response.completed.response.output` when upstream returns it
   // empty (which happens when `store: false` — see backfillResponsesCompletedOutput).
@@ -1410,11 +1418,11 @@ export function createSSEStream(options: StreamOptions = {}) {
   const decoder = new TextDecoder();
   // Framing validation applies to every Claude-wire upstream: a forged or
   // malformed frame must never become a success terminal, whichever client
-  // format is being served. A missing message_stop at EOF is not an error here:
-  // the disconnect-aware handler closes open blocks and synthesizes an honest
-  // `max_tokens` terminal (upstream contract), so a cut stream can never look
-  // like a clean `end_turn`. Claude-format clients still get message_stop held
-  // until a clean EOF so a stop-then-error stream never publishes success.
+  // format is being served. A missing message_stop at EOF is judged elsewhere:
+  // for a Claude client the disconnect-aware handler closes open blocks and writes
+  // an honest `max_tokens` terminal; for a Chat or Responses client the translator
+  // reports a turn without a stop reason as an error. Claude-format clients get
+  // message_stop held until a clean EOF so a stop-then-error never publishes success.
   const guardClaude = providerWireFormat === FORMATS.CLAUDE;
   const holdClaudeStop = guardClaude && clientExpectsClaudeStream;
   let lastTextEndedWithCr = false;
@@ -1422,14 +1430,10 @@ export function createSSEStream(options: StreamOptions = {}) {
 
   // Idle timeout state — closes stream if provider stops sending data
   const streamIdleTimeoutMs = resolveStreamIdleTimeoutMs(provider);
-  let lastChunkTime = Date.now();
+  const idleClock = createIdleClock(streamIdleTimeoutMs);
   let idleTimer: ReturnType<typeof setInterval> | null = null;
   // Responses client: finish_reason arrived but no usage trailer or [DONE] yet.
-  let deferredCompletionTimer: ReturnType<typeof setTimeout> | null = null;
-  const clearDeferredCompletionTimer = () => {
-    if (deferredCompletionTimer) clearTimeout(deferredCompletionTimer);
-    deferredCompletionTimer = null;
-  };
+  const usageGrace = createUsageGrace();
   let streamTimedOut = false;
   const claudeEmptyResponseLifecycle = createClaudeEmptyResponseLifecycle();
   claudeEmptyResponseLifecycle.trustCleanEmptyStop = mode === STREAM_MODE.PASSTHROUGH;
@@ -1464,7 +1468,7 @@ export function createSSEStream(options: StreamOptions = {}) {
   const clearIdleTimer = () => {
     // Every end-of-stream path (flush, cancel, idle timeout, failure abort) calls this, so the
     // deferred completion must not fire after any of them.
-    clearDeferredCompletionTimer();
+    usageGrace.end();
     if (idleTimer) {
       clearInterval(idleTimer);
       idleTimer = null;
@@ -1760,7 +1764,7 @@ export function createSSEStream(options: StreamOptions = {}) {
 
   const emitFinalSseMetadata = async (
     controller: TransformStreamDefaultController,
-    finalUsage: UsageTokenRecord | Record<string, unknown> | null | undefined
+    finalUsage: Record<string, number> | Record<string, unknown> | null | undefined
   ) => {
     // Skip SSE metadata comment lines when OMNIROUTE_SSE_COMMENTS is disabled
     // (e.g., "off", "false", "0", "no"). Strict OpenAI-compatible clients that
@@ -2048,6 +2052,10 @@ export function createSSEStream(options: StreamOptions = {}) {
     hasPending: (): boolean => pendingBareFailure !== null,
     isOpen: (): boolean => passthroughBareError.isOpen(),
   };
+  const bareErrorGuard = createBareErrorGuard(passthroughBareError, passthroughBareLines, {
+    defer: deferBareUpstreamFailure,
+    observeDropped: (payload) => observeProviderPayload(payload),
+  });
 
   // Translators (or the passthrough tool-call log) refused to keep more text for this stream.
   const abortRetainedBudget = (controller: TransformStreamDefaultController<Uint8Array>) =>
@@ -2080,7 +2088,7 @@ export function createSSEStream(options: StreamOptions = {}) {
         // Start idle watchdog — checks every 10s if provider has stopped sending
         if (streamIdleTimeoutMs > 0) {
           idleTimer = setInterval(() => {
-            if (!streamTimedOut && Date.now() - lastChunkTime > streamIdleTimeoutMs) {
+            if (!streamTimedOut && idleClock.expired(controller)) {
               streamTimedOut = true;
               clearIdleTimer();
               const timeoutMsg = `[STREAM] Idle timeout: no data from ${provider || "provider"} for ${streamIdleTimeoutMs}ms (model: ${model || "unknown"})`;
@@ -2123,7 +2131,7 @@ export function createSSEStream(options: StreamOptions = {}) {
         const now = Date.now();
         if (!final) {
           timing.markByte();
-          lastChunkTime = now;
+          idleClock.touch(now);
         }
         const nextPendingLineBytes = advancePendingLineBytes(pendingLineBytes, chunk);
         if (nextPendingLineBytes === null) return abortOversizePendingLine(controller);
@@ -2267,23 +2275,12 @@ export function createSSEStream(options: StreamOptions = {}) {
                 observeProviderPayload(providerPayload);
                 passthroughUnparsableDataTail = false;
                 if (isTerminalStreamPayload(providerPayload)) passthroughSawTerminalEvent = true;
+                tailEof.observe(providerPayload);
                 if ((providerPayload as { done?: unknown }).done === true) {
                   continue;
                 }
-                // Clears the held failure when the gateway carried on with more content (or
-                // the frame's own finish chunk followed its loose lines): the bare lines
-                // were noise.
-                passthroughBareLines.acceptPayload(providerPayload);
-                // A terminal payload that did not clear the pending bare error is dropped
-                // instead of publishing a success terminal before the error frame that
-                // flush() emits.
-                if (
-                  pendingBareFailure &&
-                  isTerminalStreamPayload(providerPayload) &&
-                  !projectStreamFailureEvent(providerPayload)
-                ) {
-                  continue;
-                }
+                // Content clears a held bare error; an uncleared terminal is dropped (#23768).
+                if (bareErrorGuard.screen(providerPayload)) continue;
               }
             }
 
@@ -2721,25 +2718,7 @@ export function createSSEStream(options: StreamOptions = {}) {
                   // Claude SSE: extract usage, track content, forward as-is
                   const thinkingSignatureInjected = injectThinkingSignature(parsed, provider);
                   const extracted = extractUsage(parsed);
-                  if (extracted) {
-                    // Non-destructive merge: never overwrite a positive value with 0
-                    // message_start carries input_tokens, message_delta carries output_tokens;
-                    if (!usage) usage = {};
-                    const u = usage;
-                    const eu = extracted as UsageTokenRecord;
-                    Object.assign(
-                      u,
-                      { usage_evidence: mergeUsageEvidence(u, extracted) },
-                      mergeCacheCreationFields(u, extracted)
-                    );
-                    if (eu.prompt_tokens > 0) u.prompt_tokens = eu.prompt_tokens;
-                    if (eu.completion_tokens > 0) u.completion_tokens = eu.completion_tokens;
-                    if (eu.total_tokens > 0) u.total_tokens = eu.total_tokens;
-                    if (eu.cache_read_input_tokens !== undefined)
-                      u.cache_read_input_tokens = eu.cache_read_input_tokens;
-                    if (eu.cache_creation_input_tokens !== undefined)
-                      u.cache_creation_input_tokens = eu.cache_creation_input_tokens;
-                  }
+                  if (extracted) mergeClaudePassthroughUsage((usage ||= {}), extracted);
                   if (
                     shouldInjectClaudeEmptyResponseBeforeCurrentEvent(
                       claudeEmptyResponseLifecycle,
@@ -3197,6 +3176,7 @@ export function createSSEStream(options: StreamOptions = {}) {
           }
 
           // Translate mode
+          bareErrorGuard.observeTranslateLine(trimmed);
           if (clovaEventNames?.consume(trimmed)) continue;
           if (!trimmed) continue;
 
@@ -3237,6 +3217,7 @@ export function createSSEStream(options: StreamOptions = {}) {
             reasoningObserver.note(parsed, Date.now());
 
           if (shouldDropResponsesCommentary && dropCommentary(parsed as JsonRecord)) continue;
+          if (bareErrorGuard.screenTranslated(parsed)) continue;
           observeProviderPayload(parsed);
           if (markUpstreamDone(parsed, state)) {
             // [DONE] ends the upstream: no usage chunk can follow, so release the finish the
@@ -3350,9 +3331,8 @@ export function createSSEStream(options: StreamOptions = {}) {
 
           // The Responses translator defers response.completed for a trailing usage
           // chunk. If neither usage nor [DONE] follows, flush it after a short grace.
-          if (state?.awaitingTrailingUsage && !state.completedSent && !deferredCompletionTimer) {
-            deferredCompletionTimer = setTimeout(() => {
-              deferredCompletionTimer = null;
+          if (state?.awaitingTrailingUsage && !state.completedSent) {
+            usageGrace.start(controller, () => {
               try {
                 for (const item of translateResponse(targetFormat, sourceFormat, null, state) ||
                   []) {
@@ -3367,8 +3347,7 @@ export function createSSEStream(options: StreamOptions = {}) {
                 );
                 controller.error(error);
               }
-            }, RESPONSES_DEFERRED_COMPLETION_GRACE_MS);
-            deferredCompletionTimer.unref?.();
+            });
           }
         }
         if (claudeTerminal?.invalid()) {
@@ -3379,7 +3358,7 @@ export function createSSEStream(options: StreamOptions = {}) {
 
       async flush(controller) {
         flushing = true;
-        clearDeferredCompletionTimer();
+        usageGrace.end();
         if (idleTimer) clearIdleTimer();
         if (streamTimedOut) return;
         try {
@@ -3416,17 +3395,16 @@ export function createSSEStream(options: StreamOptions = {}) {
               holdClaudeStop
             );
             buffer = "";
-            if (claudeTerminal?.invalid()) {
+            // A pending bare error is reported below, with the provider's cause.
+            if (claudeTerminal?.invalid(!pendingBareFailure)) {
               forwardPendingClaudeText(controller);
-              // An invalid frame that only became visible in the final,
-              // unterminated tail is a premature EOF; a complete frame with
-              // invalid framing is a payload error.
+              // A premature EOF: no frame was refused, or only the unterminated tail
+              // was. A complete frame with invalid framing is a payload error.
+              const cut = unterminatedTail || !claudeTerminal.invalid();
               abortWithPublicStreamError(
                 controller,
-                unterminatedTail
-                  ? "Claude stream ended before message_stop"
-                  : "Invalid Claude SSE frame",
-                unterminatedTail ? "stream_early_eof" : "invalid_sse_payload"
+                cut ? "Claude stream ended before message_stop" : "Invalid Claude SSE frame",
+                cut ? "stream_early_eof" : "invalid_sse_payload"
               );
               return;
             }
@@ -3465,7 +3443,7 @@ export function createSSEStream(options: StreamOptions = {}) {
               },
               pushProviderPayload: observeProviderPayload,
               pushClientPayload: (payload: unknown) => clientPayloadCollector.push(payload),
-              sanitizeUsagePayload: usageGuard.sanitizePassthrough,
+              sanitizeUsagePayload: tailEof.tap(usageGuard.sanitizePassthrough, noteTailPayload),
               setPassthroughResponsesId: (value: string) => {
                 passthroughResponsesId = value;
               },
@@ -3509,14 +3487,16 @@ export function createSSEStream(options: StreamOptions = {}) {
                 restoreResponsesToolNames(parsed, responsesToolAliasMap, requestToolIdentityMap),
               restoreOpenAIToolNames: (parsed: JsonRecord) =>
                 restoreOpenAIToolNames(parsed, toolNameMap),
-              abortFailure: (failure: StreamFailurePayload, publicMessage: string) =>
+              abortFailure: (failure: StreamFailurePayload, publicMessage: string, more?: object) =>
                 abortStreamFailure(controller, failure, publicMessage, {
                   ...failureBoundaryOptions(),
+                  ...more,
                 }),
               bareLines: passthroughBareLines,
             };
 
             for (const line of normalizedTailLines) {
+              if (/^data:\s*\[DONE\]\s*$/.test(line.trim())) passthroughSawTerminalEvent = true;
               // Same accumulation as the live loop: a Claude frame forwarded from
               // the normalized tail must reach the call-log text too.
               const tailPayload = parseSSELine(line.trim());
@@ -3609,6 +3589,7 @@ export function createSSEStream(options: StreamOptions = {}) {
                   output = `data: ${JSON.stringify(bufferedPayload)}\n\n`;
                 const bufferedUsage = extractUsage(bufferedPayload);
                 mergePassthroughCacheCreationUsage(bufferedUsage);
+                noteTailPayload(bufferedPayload);
                 if (
                   shouldInjectClaudeEmptyResponseBeforeCurrentEvent(
                     claudeEmptyResponseLifecycle,
@@ -3808,6 +3789,10 @@ export function createSSEStream(options: StreamOptions = {}) {
               reqLogger?.appendConvertedChunk?.(thinkFlush.flushOutput);
               forward(controller, encoder.encode(thinkFlush.flushOutput));
             }
+
+            const sawEnd = passthroughSawTerminalEvent || passthroughSawFinishReason;
+            const sawOutput = totalContentLength > 0 || passthroughHasToolCalls;
+            if (tailEof.cut(sawEnd, sawOutput, clientResponseFormat, tailProcessorContext)) return;
 
             // Estimate usage if provider didn't return valid usage
             usage = getAccountingUsage();
@@ -4018,6 +4003,7 @@ export function createSSEStream(options: StreamOptions = {}) {
           if (
             drainTranslateFlushTail(normalizedTailLines, controller, {
               targetFormat,
+              bareErrorGuard,
               consumeLine: (line) => clovaEventNames?.consume(line) ?? false,
               tagPayload: (line, parsed) => clovaEventNames?.tag(line, parsed),
               openaiFormat: FORMATS.OPENAI,
@@ -4093,6 +4079,7 @@ export function createSSEStream(options: StreamOptions = {}) {
           )
             return;
           if (buffer.trim()) {
+            bareErrorGuard.observeTranslateLine(buffer.trim());
             const parsed = parseSSELine(buffer.trim());
             clovaEventNames?.tag(buffer.trim(), parsed);
             if (parsed && emitTranslatedFailureAndAbort(controller, parsed)) return;
@@ -4101,7 +4088,8 @@ export function createSSEStream(options: StreamOptions = {}) {
               !markUpstreamDone(parsed, state) &&
               (targetFormat !== FORMATS.OPENAI_RESPONSES ||
                 !isDuplicateResponsesSequence(parsed.sequence_number)) &&
-              !(shouldDropResponsesCommentary && dropCommentary(parsed))
+              !(shouldDropResponsesCommentary && dropCommentary(parsed)) &&
+              !bareErrorGuard.screenTranslated(parsed)
             ) {
               if (targetFormat === FORMATS.OPENAI) normalizeArrayContentChunk(parsed);
               observeProviderPayload(parsed);
@@ -4214,6 +4202,8 @@ export function createSSEStream(options: StreamOptions = {}) {
             });
             return;
           }
+          // #23797 — an unconfirmed bare error fails the stream (no translator flush first).
+          if (pendingBareFailure) return abortBareUpstreamFailure(controller, pendingBareFailure);
 
           // #9268: reject a translate-mode stream that forwarded no valuable chunk
           // (all-empty `choices: []`) instead of completing with an empty 200.
