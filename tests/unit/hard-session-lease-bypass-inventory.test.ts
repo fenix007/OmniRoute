@@ -82,6 +82,8 @@ const EXPECTED: Record<InventoryKind, Record<string, number>> = {
     "src/app/api/v1/audio/transcriptions/route.ts": 3,
     // Codex STT fallback stays on the transcription route's API-key connection scope.
     "src/app/api/v1/audio/transcriptions/codexAccounts.ts": 1,
+    // Fork SaluteSpeech Live STT session minting (API-key scoped).
+    "src/app/api/v1/audio/transcriptions/live/session/route.ts": 1,
     "src/app/api/v1/audio/translations/route.ts": 2,
     "src/app/api/v1/classify/route.ts": 1,
     // v3.8.51 #11754: the second resolveImageRouteModel() call (a duplicate
@@ -139,6 +141,8 @@ const EXPECTED: Record<InventoryKind, Record<string, number>> = {
     "src/lib/memory/embedding/index.ts": 1,
     "src/lib/search/executeWebSearch.ts": 2,
     "src/lib/skills/webFetchExecution.ts": 1,
+    // Fork SaluteSpeech Live STT WebSocket gRPC bridge (session-scoped).
+    "src/server/liveStt/server.ts": 1,
     "src/sse/handlers/chat.ts": 1,
     // The chat dispatch credential selection moved out of chat.ts into this helper (model
     // availability evidence, opt-in): same class-A site, same allowlist and quota preflight.
@@ -405,7 +409,6 @@ const EXPECTED: Record<InventoryKind, Record<string, number>> = {
     // Selective provider-account transfer: one read of every connection to build the
     // catalog, the export selection and the import match set. Read-only state, no dispatch.
     "src/lib/transfer/providerTransfer.ts": 1,
-    "src/lib/usage/callLogs.ts": 1,
     // #14728: Claude sibling of codexResetCredits.ts, same shape —
     // isConnectionUnavailableToAuxiliaryActivity() gates the lookup, so an ACTIVE
     // exclusive lease defers list/redeem (409 exclusive_lease_active).

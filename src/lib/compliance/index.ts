@@ -785,7 +785,7 @@ async function cleanupExpiredLogsUnlocked() {
       trimmedCallLogs,
       trimmedProxyLogs,
       appRetentionDays,
-      callRetentionDays,
+      callRetentionDays: callLogRetentionDays,
       callLogsMaxRows,
       proxyLogsMaxRows,
     },
@@ -801,7 +801,7 @@ async function cleanupExpiredLogsUnlocked() {
     trimmedCallLogs,
     trimmedProxyLogs,
     appRetentionDays,
-    callRetentionDays,
+    callRetentionDays: callLogRetentionDays,
     callLogsMaxRows,
     proxyLogsMaxRows,
   };

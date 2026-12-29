@@ -225,6 +225,8 @@ export {
   __forceCatalogInFlightRejectionForTest,
 } from "./catalogCache";
 export type { CachedCatalog, BackgroundRefreshScheduler } from "./catalogCache";
+import { readCatalogBuildSettings, type CatalogSettingsRead } from "./catalogSettingsRead";
+export { __setCatalogSettingsReaderForTest } from "./catalogSettingsRead";
 
 /**
  * Per-call options for {@link getUnifiedModelsResponse}.
@@ -395,13 +397,16 @@ async function buildCatalogPayload(
   request: Request,
   flags: CatalogBuildFlags = {}
 ): Promise<{ body: string; headers: Record<string, string>; status: number; cacheTTL: number }> {
-  const built = await buildUnifiedModelsResponseCore(request, flags);
+  const read = await readCatalogBuildSettings();
+  const built = await buildUnifiedModelsResponseCore(request, flags, read);
   const body = await built.text();
   const headers: Record<string, string> = {};
   built.headers.forEach((value, key) => {
     headers[key] = value;
   });
-  return { body, headers, status: built.status, cacheTTL: getCatalogCacheTtlMs() };
+  // A build from unreadable settings is not shared: cacheTTL 0 keeps it out of the cache.
+  const cacheTTL = read.settingsLoaded ? getCatalogCacheTtlMs() : 0;
+  return { body, headers, status: built.status, cacheTTL };
 }
 
 function getCatalogCacheTtlMs(): number {
@@ -729,6 +734,8 @@ async function prepareCatalogBuild(
   const providerSupportsModel = (providerKey: string, modelId: string) => {
     const providerId = aliasToProviderId[providerKey] || providerKey;
     const alias = providerIdToAlias[providerId] || providerKey;
+    // The chat, media and decision lists all ask here: a model leaves them on its shutdown date.
+    if (!isCatalogModelServed(providerId, modelId, getConnectionsForProvider)) return false;
     // noAuth providers have no connection rows — treat every model as eligible. (#2798)
     const isNoAuth = isNoAuthProviderKey(providerId, providerKey, alias);
     if (
@@ -1355,7 +1362,6 @@ async function prepareCatalogBuild(
           (!isRegisteredEffortVariant(providerModels, model.id) && !hasDeclaredEffortTiers))
       )
         continue;
-      if (!isCatalogModelServed(canonicalProviderId, model.id, getConnectionsForProvider)) continue;
       if (!providerSupportsModel(canonicalProviderId, model.id)) continue;
       const aliasId = `${alias}/${model.id}`;
       if (isModelHiddenBulk(alias, model.id, canonicalProviderId)) continue;
@@ -2376,6 +2382,8 @@ async function prepareCatalogBuild(
         canonicalProviderId,
       });
 
+      if (!isCatalogModelServed(canonicalProviderId, bareModelId, getConnectionsForProvider))
+        continue;
       if (
         isModelHiddenBulk(providerKey, modelId, canonicalProviderId) ||
         (bareModelId !== modelId &&
@@ -2819,23 +2827,13 @@ function getCatalogBaseForRequest(
   return buildUnifiedModelsCatalogBase(prefix, settings, revealHidden);
 }
 
-let readCatalogSettings = getSettings;
-
-export function __setCatalogSettingsReaderForTest(reader: typeof getSettings | null): void {
-  readCatalogSettings = reader ?? getSettings;
-}
-
-async function buildUnifiedModelsResponseCore(request: Request, flags: CatalogBuildFlags) {
+async function buildUnifiedModelsResponseCore(
+  request: Request,
+  flags: CatalogBuildFlags,
+  { generation, settings, settingsLoaded }: CatalogSettingsRead
+) {
   const diagnosticHeaders = getCatalogDiagnosticsHeaders({ request });
   try {
-    const generation = getModelCatalogCacheVersion();
-    let settings: Record<string, unknown> = {};
-    let settingsLoaded = true;
-    try {
-      settings = await readCatalogSettings();
-    } catch {
-      settingsLoaded = false;
-    }
     const authRejection = await getModelCatalogAuthRejection(request, settings, diagnosticHeaders);
     if (authRejection) return authRejection;
     const launchRejection = launchAnonymousRemoteRejection(request, diagnosticHeaders);

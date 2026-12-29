@@ -459,6 +459,7 @@ export function parseSSEToClaudeResponse(rawSSE, fallbackModel) {
   let role = "assistant";
   let stopReason = "end_turn";
   let stopSequence = null;
+  let safeguardResults: unknown = null;
   let sawClaudeEvent = false;
   let sawClaudeTerminal = false;
   const closedBlockIndexes = new Set<number>();
@@ -603,6 +604,7 @@ export function parseSSEToClaudeResponse(rawSSE, fallbackModel) {
       stopReason = toString(delta.stop_reason, stopReason);
       stopSequence =
         typeof delta.stop_sequence === "string" ? String(delta.stop_sequence) : stopSequence;
+      safeguardResults = delta.safeguard_results ?? safeguardResults;
       mergeUsage(payload.usage);
       continue;
     }
@@ -687,6 +689,7 @@ export function parseSSEToClaudeResponse(rawSSE, fallbackModel) {
       content: finalContent,
       stop_reason: stopReason,
       ...(stopSequence ? { stop_sequence: stopSequence } : {}),
+      ...(safeguardResults != null ? { safeguard_results: safeguardResults } : {}),
       ...(Object.keys(usage).length > 0 ? { usage } : {}),
     },
     streamCut

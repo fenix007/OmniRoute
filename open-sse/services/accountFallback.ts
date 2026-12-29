@@ -1199,7 +1199,8 @@ export function recordModelLockoutFailure(
 export function clearModelLock(
   provider: string,
   connectionId: string,
-  model: string | null | undefined
+  model: string | null | undefined,
+  { crossKey = true }: { crossKey?: boolean } = {}
 ): boolean {
   if (!model) return false;
   const clearedKeys = exactModelLock.clearMultiKeyLock(
@@ -1207,7 +1208,7 @@ export function clearModelLock(
     modelFailureState,
     getModelLockKeys(provider, connectionId, model)
   );
-  const clearedCrossKey = clearCrossKeyModelCooldown(provider, model);
+  const clearedCrossKey = crossKey && clearCrossKeyModelCooldown(provider, model);
   return clearedKeys || clearedCrossKey;
 }
 

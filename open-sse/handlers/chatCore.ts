@@ -7,6 +7,7 @@ import { scanClientSnapshot } from "./chatCore/clientSnapshotScan.ts";
 import { finalizeTranslatedRequest } from "./chatCore/translatedRequestFinalize.ts";
 import { isPassiveCodex, adoptPassiveCodex } from "../services/tokenRefresh/passiveCodex.ts";
 import { isAntigravityRequestRefusal } from "../services/antigravity429Guard.ts";
+import { learnToolLimitFromError } from "../services/toolLimitDetector.ts";
 import { enforceResponsesToolHistory } from "../translator/helpers/responsesToolHistory.ts";
 import {
   injectMemoryAndSkills,
@@ -3733,6 +3734,7 @@ async function handleChatCoreInner({
     if (isKimiCapacityObservation(headers)) return;
     const code = (upstreamErrorBody as { error?: { code?: unknown } } | null)?.error?.code;
     if (isAntigravityRequestRefusal(provider, statusCode, code)) return;
+    learnToolLimitFromError(provider, statusCode, message, log);
     const isSafetyRefusal = isProviderSafetyRefusalBody(statusCode, upstreamErrorBody);
 
     let errorType = isSafetyRefusal

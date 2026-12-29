@@ -21,10 +21,7 @@ import { resolveComboTargets } from "@omniroute/open-sse/services/combo.ts";
 import { getVideoProvider } from "@omniroute/open-sse/config/videoRegistry.ts";
 import type { VideoMediaSink } from "@omniroute/open-sse/handlers/videoGeneration/job.ts";
 import { resolveVideoCredentialProvider } from "@omniroute/open-sse/handlers/videoGeneration/googleFlow.ts";
-import {
-  getProviderCredentialsWithQuotaPreflight,
-  clearRecoveredProviderState,
-} from "@/sse/services/auth";
+import { getProviderCredentialsWithQuotaPreflight } from "@/sse/services/auth";
 import { isAllRateLimitedCredentials } from "@/app/api/v1/_shared/rateLimit";
 import {
   isKeyScopeBlockedCredentials,
@@ -50,6 +47,7 @@ import { errorResponse } from "@omniroute/open-sse/utils/error.ts";
 import * as logger from "@/sse/utils/logger";
 import { projectComboForEndpoint } from "./combo/endpointCapabilities.ts";
 import { orderCapabilityTargets } from "./combo/capabilityTargetOrder.ts";
+import { clearErrorAfterMediaSuccess } from "./mediaRecovery.ts";
 
 /**
  * Execute a full combo strategy for a video generation request.
@@ -285,7 +283,7 @@ export async function executeVideoCombo(
       });
 
       if (!isMediaGenerationFailure(result)) {
-        await clearRecoveredProviderState(credentials);
+        await clearErrorAfterMediaSuccess(credentials, "VIDEO", log);
         // Attach the selected provider/model to a shared closure so the
         // success path after the race can construct the response.
         selectedProvider = targetProvider;

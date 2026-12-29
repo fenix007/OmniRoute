@@ -15,6 +15,9 @@ import { claudeModelRejectsAssistantPrefill } from "./assistantPrefillError.ts";
 import { isRegistryPassthroughProvider } from "./passthroughRegistry.ts";
 import { encodedStringLength, jsonLength } from "../utils/jsonSize.ts";
 
+/** Generic catch-all window used when no provider/model metadata resolves a limit. */
+export const GENERIC_CONTEXT_FALLBACK_LIMIT = 128000;
+
 // Default token limits per provider (fallbacks when not in registry)
 const DEFAULT_LIMITS: Record<string, number> = {
   claude: 200000,
@@ -25,7 +28,7 @@ const DEFAULT_LIMITS: Record<string, number> = {
   // through to 128k and blocking normal agentic tool loops with huge catalogs.
   hyperagent: 1_000_000,
   ha: 1_000_000,
-  default: 128000,
+  default: GENERIC_CONTEXT_FALLBACK_LIMIT,
 };
 
 // Environment variable overrides (highest priority)
