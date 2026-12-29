@@ -17,12 +17,15 @@ import { isFeatureFlagEnabled, resolveFeatureFlag } from "@/shared/utils/feature
 import { getPiiRuleConfig, type PiiRuleConfig } from "@/lib/pii/piiRuleConfig";
 import { recordPiiDetections } from "@/lib/pii/piiDetectionStats";
 import {
+  CREDIT_CARD_PATTERN_SOURCE,
   buildGdprPopiaRules,
   buildRuCorporatePiiRules,
   buildRuPiiRules,
+  isValidCreditCard,
   isValidGenericPhone,
   precedingContext,
 } from "@/shared/utils/piiPatterns";
+import { buildAnonLitePreEmailRules, buildAnonLiteRules } from "@/shared/utils/piiAnonLitePatterns";
 import { buildSharedPiiRule } from "@/shared/utils/piiCommonPatterns";
 
 const isEnabled = () => isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION");
@@ -67,9 +70,11 @@ interface PIIPattern {
 }
 
 const PII_PATTERNS: PIIPattern[] = [
+  ...buildAnonLitePreEmailRules(),
   {
     name: "email",
-    regex: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])/g,
+    regex:
+      /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.(?:xn--[A-Za-z0-9]{1,59}(?:-[A-Za-z0-9]{1,59}){0,3}|[A-Za-z]{2,})(?![A-Za-z0-9])/g,
     replacement: "[EMAIL_REDACTED]",
     severity: "medium",
   },
@@ -81,10 +86,10 @@ const PII_PATTERNS: PIIPattern[] = [
   },
   {
     name: "credit_card",
-    regex:
-      /(?<=^|[^A-Za-z0-9])(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|\d{4}[-\s]?\d{6}[-\s]?\d{4,5})(?=$|[^A-Za-z0-9])/g,
+    regex: new RegExp(CREDIT_CARD_PATTERN_SOURCE, "g"),
     replacement: "[CC_REDACTED]",
     severity: "high",
+    validate: isValidCreditCard,
   },
   // GDPR (EU) and POPIA (ZA) identifiers, shared with the request-side sanitizer
   // (src/shared/utils/piiPatterns.ts). Every match goes through its validator, and the
@@ -122,6 +127,7 @@ const PII_PATTERNS: PIIPattern[] = [
   // so default US/BR priority is preserved even when all types are explicitly enabled.
   ...buildRuPiiRules(),
   ...buildRuCorporatePiiRules(),
+  ...buildAnonLiteRules(),
 ];
 
 /** Built-in patterns the operator kept enabled, followed by their gate-checked custom rules. */
@@ -498,7 +504,13 @@ export function sanitizePII(
   let endMatchIndex: number | undefined = undefined;
 
   for (let priority = 0; priority < activePatterns.length; priority++) {
-    endMatchIndex = scanPatternMatches(activePatterns[priority], priority, ctx, ranges, endMatchIndex);
+    endMatchIndex = scanPatternMatches(
+      activePatterns[priority],
+      priority,
+      ctx,
+      ranges,
+      endMatchIndex
+    );
   }
 
   return finalizeSanitizedResult(text, ranges, activePatterns, mode, options, endMatchIndex);

@@ -192,15 +192,30 @@ const signatureCases = [
   ["huggingface", "hf_" + "a".repeat(34), "hf"],
   ["replicate", "r8_" + "a".repeat(37), "replicate"],
   ["github", "ghp_" + "a".repeat(36), "github"],
+  ["github_pat", "github_pat_" + "a".repeat(22) + "_" + "b".repeat(59), "github"],
+  ...["glpat-", "gldt-", "glrt-", "gloas-", "glptt-"].map(
+    (prefix) => ["gitlab", prefix + "a".repeat(24), "gitlab"] as const
+  ),
   ["slack", "xoxb-" + "a".repeat(10), "slack"],
+  ...[
+    "https://hooks.slack.com/services/",
+    "https://hooks.slack.gov/services/",
+    "https://hooks.slack.invalid/services/",
+  ].map(
+    (prefix) =>
+      ["slack_webhook", prefix + "T00000000/B00000000/" + "a".repeat(24), "slack_webhook"] as const
+  ),
   ["linear", "lin_api_" + "a".repeat(40), "linear"],
   ["notion", "secret_" + "a".repeat(43), "notion"],
   ["npm", "npm_" + "a".repeat(36), "npm"],
+  ["docker_hub", "dckr_pat_" + "a".repeat(28), "docker"],
+  ["pypi", "pypi-" + "a".repeat(40), "pypi"],
   ["postman", "PMAK-" + "a".repeat(8) + "-" + "b".repeat(32), "postman"],
   ["discord", "M" + "a".repeat(23) + "." + "b".repeat(6) + "." + "c".repeat(27), "discord"],
   ["stripe", "sk_live_" + "a".repeat(24), "stripe"],
   ["square", "sq0atp-" + "a".repeat(22), "square"],
   ["aws_access_key", "AKIA" + "A".repeat(16), "aws"],
+  ["aws_temp_key", "ASIA" + "A".repeat(16), "aws"],
   ["twilio", "SK" + "a".repeat(32), "twilio"],
   ["sendgrid", "SG." + "a".repeat(22) + "." + "b".repeat(43), "sendgrid"],
   ["mailgun", "key-" + "a".repeat(32), "mailgun"],

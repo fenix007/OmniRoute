@@ -14,12 +14,19 @@ import { PII_REQUEST_TYPE_ALIASES } from "@/shared/constants/piiTypes";
 import { collectResponsesToolOutput } from "@/shared/utils/responsesToolOutput";
 import type { CompiledPiiRule } from "@/shared/utils/piiCustomPatterns";
 import {
+  CREDIT_CARD_PATTERN_SOURCE,
   buildGdprPopiaRules,
   buildRuCorporatePiiRules,
   buildRuPiiRules,
+  isValidCreditCard,
   isValidGenericPhone,
   precedingContext,
 } from "@/shared/utils/piiPatterns";
+import {
+  buildAnonLitePreEmailRules,
+  buildAnonLiteRules,
+  stripAnonIgnoredChars,
+} from "@/shared/utils/piiAnonLitePatterns";
 import { buildSharedPiiRule, type SharedPiiPatternName } from "@/shared/utils/piiCommonPatterns";
 
 // ─── Prompt Injection Patterns ───────────────────────────────────────
@@ -141,6 +148,13 @@ function sharedRequestRule(name: SharedPiiPatternName): InputPiiPattern {
 }
 
 const PII_PATTERNS: InputPiiPattern[] = [
+  ...buildAnonLitePreEmailRules().map((rule) => ({
+    name: rule.name,
+    pattern: rule.regex,
+    replacement: rule.replacement,
+    validate: rule.validate,
+    optIn: rule.optIn,
+  })),
   {
     name: "email",
     // The same matches as `\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b`, in linear
@@ -154,7 +168,7 @@ const PII_PATTERNS: InputPiiPattern[] = [
     //    of 64. A longer glued address now matches in part or not at all, and an
     //    address glued on after it can match from inside its domain.
     pattern:
-      /(?:\b(?<=(?:^|[^A-Za-z0-9._%+-])[.%+-]*)[A-Za-z0-9._%+-]+|(?<=[A-Za-z])(?=[.%+-])[A-Za-z0-9._%+-]{1,65})@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
+      /(?:\b(?<=(?:^|[^A-Za-z0-9._%+-])[.%+-]*)[A-Za-z0-9._%+-]+|(?<=[A-Za-z])(?=[.%+-])[A-Za-z0-9._%+-]{1,65})@[A-Za-z0-9.-]+\.(?:xn--[A-Za-z0-9]{1,59}(?:-[A-Za-z0-9]{1,59}){0,3}|[A-Za-z]{2,})\b/g,
     replacement: "[EMAIL_REDACTED]",
   },
   {
@@ -169,8 +183,9 @@ const PII_PATTERNS: InputPiiPattern[] = [
   },
   {
     name: "credit_card",
-    pattern: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g,
+    pattern: new RegExp(CREDIT_CARD_PATTERN_SOURCE, "g"),
     replacement: "[CARD_REDACTED]",
+    validate: isValidCreditCard,
   },
 
   // GDPR (EU) and POPIA (ZA) identifiers, shared with the response-side sanitizer
@@ -213,6 +228,13 @@ const PII_PATTERNS: InputPiiPattern[] = [
     optIn: rule.optIn,
   })),
   ...buildRuCorporatePiiRules().map((rule) => ({
+    name: rule.name,
+    pattern: rule.regex,
+    replacement: rule.replacement,
+    validate: rule.validate,
+    optIn: rule.optIn,
+  })),
+  ...buildAnonLiteRules().map((rule) => ({
     name: rule.name,
     pattern: rule.regex,
     replacement: rule.replacement,
@@ -597,7 +619,7 @@ function tokenizeMatches(text, rule, tokenize) {
  */
 function processPII(text, redact = false, options?: PiiRuleOptions) {
   const detections: Array<{ type: string; count: number }> = [];
-  let processed = text;
+  let processed = options?.includeOptIn ? stripAnonIgnoredChars(text) : text;
   const tokenize = redact && typeof options?.tokenize === "function" ? options.tokenize : undefined;
 
   for (const rule of resolvePiiRules(options)) {
@@ -609,7 +631,7 @@ function processPII(text, redact = false, options?: PiiRuleOptions) {
       }
       continue;
     }
-    const matches = text.match(rule.pattern);
+    const matches = processed.match(rule.pattern);
     if (matches && matches.length > 0) {
       detections.push({ type: rule.name, count: matches.length });
       if (redact) processed = redactRuleMatches(processed, rule, tokenize);

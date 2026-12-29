@@ -164,6 +164,30 @@ export const CREDENTIAL_PATTERNS = [
     replacement: "[REDACTED:github]",
   },
   {
+    name: "github_pat",
+    scan: {
+      kind: "run",
+      prefixes: ["github_pat_"],
+      alphabet: "A-Za-z0-9_",
+      minimum: 20,
+      boundary: "word",
+    },
+    regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+    replacement: "[REDACTED:github]",
+  },
+  {
+    name: "gitlab",
+    scan: {
+      kind: "run",
+      prefixes: ["glpat-", "gldt-", "glrt-", "gloas-", "glptt-"],
+      alphabet: "A-Za-z0-9_-",
+      minimum: 20,
+      boundary: "word",
+    },
+    regex: /\bgl(?:pat|dt|rt|oas|ptt)-[A-Za-z0-9_-]{20,}/g,
+    replacement: "[REDACTED:gitlab]",
+  },
+  {
     name: "slack",
     scan: {
       kind: "run",
@@ -173,6 +197,21 @@ export const CREDENTIAL_PATTERNS = [
     },
     regex: /xox[bpoa]-[A-Za-z0-9-]{10,}/g,
     replacement: "[REDACTED:slack]",
+  },
+  {
+    name: "slack_webhook",
+    scan: {
+      kind: "run",
+      prefixes: [
+        "https://hooks.slack.com/services/",
+        "https://hooks.slack.gov/services/",
+        "https://hooks.slack.invalid/services/",
+      ],
+      alphabet: "A-Za-z0-9/_-",
+      minimum: 16,
+    },
+    regex: /https:\/\/hooks\.slack\.(?:com|gov|invalid)\/services\/[A-Za-z0-9/_-]{16,}/g,
+    replacement: "[REDACTED:slack_webhook]",
   },
   {
     name: "linear",
@@ -191,6 +230,30 @@ export const CREDENTIAL_PATTERNS = [
     scan: { kind: "fixed", prefixes: ["npm_"], width: 40 },
     regex: /npm_[A-Za-z0-9]{36}/g,
     replacement: "[REDACTED:npm]",
+  },
+  {
+    name: "docker_hub",
+    scan: {
+      kind: "run",
+      prefixes: ["dckr_pat_"],
+      alphabet: "A-Za-z0-9_-",
+      minimum: 20,
+      boundary: "word",
+    },
+    regex: /\bdckr_pat_[A-Za-z0-9_-]{20,}/g,
+    replacement: "[REDACTED:docker]",
+  },
+  {
+    name: "pypi",
+    scan: {
+      kind: "run",
+      prefixes: ["pypi-"],
+      alphabet: "A-Za-z0-9_-",
+      minimum: 20,
+      boundary: "word",
+    },
+    regex: /\bpypi-[A-Za-z0-9_-]{20,}/g,
+    replacement: "[REDACTED:pypi]",
   },
   {
     name: "postman",
@@ -225,6 +288,12 @@ export const CREDENTIAL_PATTERNS = [
     name: "aws_access_key",
     scan: { kind: "fixed", prefixes: ["AKIA"], width: 20 },
     regex: /AKIA[0-9A-Z]{16}/g,
+    replacement: "[REDACTED:aws]",
+  },
+  {
+    name: "aws_temp_key",
+    scan: { kind: "fixed", prefixes: ["ASIA"], width: 20 },
+    regex: /\bASIA[0-9A-Za-z]{16}\b/g,
     replacement: "[REDACTED:aws]",
   },
   {

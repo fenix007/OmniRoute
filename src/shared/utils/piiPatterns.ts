@@ -40,12 +40,12 @@ interface GdprPopiaPatternDef {
 
 // ── Generic helpers ──
 
-const digitsOnly = (value: string): string => value.replace(/\D/g, "");
+export const digitsOnly = (value: string): string => value.replace(/\D/g, "");
 
 /** `0000000000`, `1111111111`, ... are never real identifiers. */
-const isRepeatedDigit = (digits: string): boolean => /^(\d)\1+$/.test(digits);
+export const isRepeatedDigit = (digits: string): boolean => /^(\d)\1+$/.test(digits);
 
-function isValidLuhn(digits: string): boolean {
+export function isValidLuhn(digits: string): boolean {
   let sum = 0;
   let shouldDouble = false;
   for (let i = digits.length - 1; i >= 0; i--) {
@@ -58,6 +58,32 @@ function isValidLuhn(digits: string): boolean {
     shouldDouble = !shouldDouble;
   }
   return sum % 10 === 0;
+}
+
+/**
+ * Unified payment card matcher (13–19 digits, solid or standard grouped Visa/MC/MIR/Amex/Diners/Maestro).
+ * Shared by both request (`inputSanitizer.ts`) and response (`piiSanitizer.ts`) engines.
+ */
+export const CREDIT_CARD_PATTERN_SOURCE =
+  "(?<=^|[^A-Za-z0-9])(?:\\d{13,19}|\\d{4}(?:[-\\s]\\d{4}){2,3}(?:[-\\s]\\d{1,3})?|\\d{4}[-\\s]\\d{6}[-\\s]\\d{4,5}|\\d{4}[-\\s]\\d{4}[-\\s]\\d{5})(?=$|[^A-Za-z0-9])";
+
+/**
+ * Payment card validator: length 13–19, non-repeated digits, real payment-network IIN prefix
+ * (avoids colliding with 13-digit ZA ID / OGRN and 15-digit OGRNIP), and valid Luhn checksum.
+ */
+export function isValidCreditCard(value: string): boolean {
+  const digits = digitsOnly(value);
+  if (digits.length < 13 || digits.length > 19 || isRepeatedDigit(digits)) return false;
+  if (digits.length === 13 && !digits.startsWith("4")) return false;
+  if (digits.length === 14 && !/^(?:30[0-5]|36|38|39)/.test(digits)) return false;
+  if (digits.length === 15 && !/^(?:3[47]|2131|1800)/.test(digits)) return false;
+  if (
+    digits.length >= 16 &&
+    !/^(?:220[0-4]|222[1-9]|22[3-9]|2[3-6]|27[01]|2720|30[0-5]|35|36|38|39|4|5|6)/.test(digits)
+  ) {
+    return false;
+  }
+  return isValidLuhn(digits);
 }
 
 /** Day-of-month sanity check shared by the birth-date based identifiers. */
@@ -146,7 +172,7 @@ const IBAN_LENGTHS: Readonly<Record<string, number>> = {
   XK: 20,
 };
 
-function isValidIBAN(value: string): boolean {
+export function isValidIBAN(value: string): boolean {
   const cleaned = value.replace(/\s/g, "").toUpperCase();
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(cleaned)) return false;
   if (IBAN_LENGTHS[cleaned.slice(0, 2)] !== cleaned.length) return false;
@@ -353,7 +379,7 @@ function isValidZA_TaxRef(value: string, context: string): boolean {
  * Numbers <= 001-001-998 do not carry a checksum in the official spec, so we
  * require > 001001998 and reject repeated digits.
  */
-function isValidRU_SNILS(value: string): boolean {
+export function isValidRU_SNILS(value: string): boolean {
   const digits = digitsOnly(value);
   if (digits.length !== 11 || isRepeatedDigit(digits)) return false;
   if (parseInt(digits.slice(0, 9), 10) <= 1001998) return false;

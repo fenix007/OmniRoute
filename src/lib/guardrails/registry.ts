@@ -19,6 +19,7 @@ import {
   resolveGuardrailPolicy,
   type RequestGuardrailPolicy,
 } from "./anonPolicy";
+import { detectAnonDisallowedMedia } from "./anonMediaGate";
 
 const ANON_MANDATORY_GUARDRAILS = new Set(["pii-masker", "credential-masker", "prompt-injection"]);
 
@@ -189,6 +190,30 @@ export class GuardrailRegistry {
       context.guardrailPolicy === policy ? context : { ...context, guardrailPolicy: policy };
     const results: GuardrailExecutionResult[] = [];
     let currentPayload = payload;
+
+    if (policy.mode === "enforce_anon") {
+      const mediaKind = detectAnonDisallowedMedia(currentPayload);
+      if (mediaKind) {
+        const message =
+          "Binary media attachments (images, audio, video, files) are not supported on /anon/v1/* endpoints because PII Lite inspects text only.";
+        results.push({
+          blocked: true,
+          guardrail: "anon-media-gate",
+          message,
+          meta: { mediaKind },
+          modified: false,
+          skipped: false,
+          stage: "pre",
+        });
+        return {
+          blocked: true,
+          guardrail: "anon-media-gate",
+          message,
+          payload: currentPayload,
+          results,
+        };
+      }
+    }
 
     for (const guardrail of this.guardrails) {
       const normalizedName = normalizeGuardrailName(guardrail.name);

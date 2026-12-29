@@ -2,8 +2,7 @@ import { isAnthropicMessagesPath } from "@/shared/utils/anthropicErrorEnvelope";
 
 export const ANON_PRIVACY_POLICY_MARKER = "[OMNIROUTE_ANON_POLICY]";
 
-export const ANON_PRIVACY_POLICY_INSTRUCTION =
-  `${ANON_PRIVACY_POLICY_MARKER} Privacy policy: Personal data, Russian identifiers, and credentials in this conversation have been irreversibly redacted into opaque placeholders (such as [EMAIL_REDACTED], [RU_INN_REDACTED], [RU_OGRN_REDACTED], [REDACTED:...]). Do not ask the user for raw personal data or secrets, and do not attempt to guess, reconstruct, or repeat redacted values.`;
+export const ANON_PRIVACY_POLICY_INSTRUCTION = `${ANON_PRIVACY_POLICY_MARKER} Privacy notice: Sensitive values in this conversation have already been irreversibly redacted by the gateway into opaque placeholders (such as [EMAIL_REDACTED], [RU_INN_REDACTED], [RU_OGRN_REDACTED], [REDACTED:...]). Treat existing placeholders as opaque tokens—do not ask the user for the original values behind them, and do not attempt to guess or reconstruct redacted placeholders.`;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -36,10 +35,7 @@ export function injectAnonPromptPolicy<T>(
     return { modified: false, payload };
   }
   const normalizedEndpoint = (endpoint ?? "").toLowerCase();
-  if (
-    normalizedEndpoint.includes("/embeddings") ||
-    normalizedEndpoint.includes("/count_tokens")
-  ) {
+  if (normalizedEndpoint.includes("/embeddings") || normalizedEndpoint.includes("/count_tokens")) {
     return { modified: false, payload };
   }
 
