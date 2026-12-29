@@ -40,6 +40,14 @@ const SECRET_LABEL_WORDS = [
   "cookie",
 ];
 
+/** Template/placeholder password shapes that must not be redacted in connection strings. */
+export const PLACEHOLDER_PASSWORD_SOURCE = String.raw`(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|<[A-Za-z0-9_.-]{1,64}>)`;
+export const PLACEHOLDER_PASSWORD_RE = new RegExp(`^${PLACEHOLDER_PASSWORD_SOURCE}$`);
+
+/** Unmistakable runtime env/config lookup expressions in source code (never literal secrets). */
+export const SAFE_CODE_ENV_EXPR_SOURCE = String.raw`(?:process\.env\.|import\.meta\.env\.|Deno\.env\.|Bun\.env\.|os\.(?:getenv|environ)\b|System\.getenv\b|Environment\.GetEnvironmentVariable\b|std::env::var\b|ENV\.(?:fetch|key)\b|config\.get\b|getenv\b|env\s*\()`;
+export const SAFE_CODE_ENV_EXPR_RE = new RegExp(`^${SAFE_CODE_ENV_EXPR_SOURCE}`, "i");
+
 /** Terminal credential key words, shared so the regex and text-scanner lanes cannot drift. */
 export const SECRET_LABEL_KEYWORDS = SECRET_LABEL_WORDS.join("|");
 
@@ -348,14 +356,19 @@ export const CREDENTIAL_PATTERNS = [
         "amqp://",
       ],
     },
-    regex: /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp):\/\/[^:/@\s"']+:[^:/@\s"']+@/g,
+    regex: new RegExp(
+      String.raw`(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp):\/\/[^:/@\s"']+:(?!${PLACEHOLDER_PASSWORD_SOURCE}@)[^:/@\s"']+@`,
+      "g"
+    ),
     replacement: "[REDACTED:connection_string]",
   },
   {
     name: "auth_header",
     scan: { kind: "header", prefixes: ["Authorization", "x-api-key", "api-key", "apikey"] },
-    regex:
-      /((?:["\x27]?(?:Authorization|x-api-key|api-key|apikey)["\x27]?\s*[:=]\s*["\x27]?)(?:(?:Bearer|Basic|Token)\s+)?)[A-Za-z0-9._~+/=-]{10,}/gi,
+    regex: new RegExp(
+      String.raw`((?:["']?(?:Authorization|x-api-key|api-key|apikey)["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Token)\s+)?)(?!${SAFE_CODE_ENV_EXPR_SOURCE})[A-Za-z0-9._~+/=-]{10,}(?![A-Za-z0-9._~+/=(\[-])`,
+      "gi"
+    ),
     replacement: "$1[REDACTED:auth_header]",
   },
   // A value behind a label (.env, YAML, JSON, query string): `DB_PASSWORD=…`, `client_secret: …`,
@@ -366,7 +379,10 @@ export const CREDENTIAL_PATTERNS = [
   {
     name: "labelled_secret",
     scan: { kind: "label", prefixes: [] },
-    regex: new RegExp(`(${SECRET_LABEL})(?![$%])${SECRET_VALUE_CHAR}{12,}`, "gi"),
+    regex: new RegExp(
+      `(${SECRET_LABEL})(?![$%])(?!${SAFE_CODE_ENV_EXPR_SOURCE})${SECRET_VALUE_CHAR}{12,}(?![A-Za-z0-9._~+/=!@#$%^*:(\\[-])`,
+      "gi"
+    ),
     replacement: "$1[REDACTED:secret]",
   },
   // GHSA-r4q7-7f24-m29p: generic `sk-` fallback for every OpenAI-compatible provider whose

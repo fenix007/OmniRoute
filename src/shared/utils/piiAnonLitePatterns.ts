@@ -75,12 +75,85 @@ const BENIGN_SECRET_PROSE = new Set([
   "пример",
 ]);
 
+const PLACEHOLDER_URL_PASSWORD_RE =
+  /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|<[A-Za-z0-9_.-]{1,64}>)$/;
+
+const SAFE_CODE_ENV_EXPR_RE =
+  /^(?:process\.env\.|import\.meta\.env\.|Deno\.env\.|Bun\.env\.|os\.(?:getenv|environ)\b|System\.getenv\b|Environment\.GetEnvironmentVariable\b|std::env::var\b|ENV\.(?:fetch|key)\b|config\.get\b|getenv\b|env\s*\()/i;
+
+const IGNORED_ZERO_WIDTH_CHARS = new Set([
+  "\u200B", // Zero Width Space
+  "\u200C", // Zero Width Non-Joiner
+  "\u200D", // Zero Width Joiner
+  "\u200E", // Left-to-Right Mark
+  "\u200F", // Right-to-Left Mark
+  "\uFEFF", // Byte Order Mark
+  "\u2060", // Word Joiner
+  "\u00AD", // Soft Hyphen
+  "\u202A",
+  "\u202B",
+  "\u202C",
+  "\u202D",
+  "\u202E",
+  "\u2066",
+  "\u2067",
+  "\u2068",
+  "\u2069",
+]);
+
 const IGNORED_ZERO_WIDTH_RE = /[\u200B-\u200F\uFEFF\u2060\u00AD\u202A-\u202E\u2066-\u2069]/g;
+
+/** Check whether text contains any invisible zero-width, word-joiner, soft-hyphen, or bidi char. */
+export function hasAnonIgnoredChars(text: string): boolean {
+  IGNORED_ZERO_WIDTH_RE.lastIndex = 0;
+  return IGNORED_ZERO_WIDTH_RE.test(text);
+}
+
+/**
+ * Build an index-preserving map of `text` with zero-width/word-joiner/bidi chars removed.
+ * Returns `null` when `text` contains no ignored chars (zero allocation on normal text).
+ * Consumers scan `cleanText` and map matched `[cleanStart, cleanEnd)` spans back to the
+ * original string via `cleanToOrig`, preserving non-PII ZWJ emojis and ligatures intact.
+ */
+export function buildAnonCleanTextMap(
+  text: string
+): { cleanText: string; cleanToOrig: number[] } | null {
+  if (!hasAnonIgnoredChars(text)) return null;
+  const cleanToOrig: number[] = [];
+  let cleanText = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!IGNORED_ZERO_WIDTH_CHARS.has(ch)) {
+      cleanToOrig.push(i);
+      cleanText += ch;
+    }
+  }
+  cleanToOrig.push(text.length);
+  return { cleanText, cleanToOrig };
+}
 
 /** Strip zero-width and bidi obfuscation characters before scanning under `enforce_anon`. */
 export function stripAnonIgnoredChars(text: string): string {
   IGNORED_ZERO_WIDTH_RE.lastIndex = 0;
   return IGNORED_ZERO_WIDTH_RE.test(text) ? text.replace(IGNORED_ZERO_WIDTH_RE, "") : text;
+}
+
+function isValidHttpBasicAuthUrl(match: string): boolean {
+  const schemeEnd = match.indexOf("://");
+  if (schemeEnd < 0) return false;
+  const rest = match.slice(schemeEnd + 3);
+  const colonIdx = rest.indexOf(":");
+  if (colonIdx <= 0) return false;
+  const password = rest.slice(colonIdx + 1, -1); // strip trailing '@'
+  return password.length > 0 && !PLACEHOLDER_URL_PASSWORD_RE.test(password);
+}
+
+function isValidObfuscatedRuPassport(value: string): boolean {
+  const digits = digitsOnly(value);
+  if (digits.length !== 10 || isRepeatedDigit(digits)) return false;
+  const series = digits.slice(0, 4);
+  const num = digits.slice(4);
+  return !series.startsWith("00") && num !== "000000";
 }
 
 function hasSeparatorCue(context: string): boolean {
@@ -141,6 +214,7 @@ function isValidIntlPhoneE164(value: string, context: string): boolean {
 function isValidAnonLabelledSecret(value: string, context: string): boolean {
   if (!context.includes(":") && !context.includes("=")) return false;
   if (!ANON_SECRET_LABEL_CUE.test(context)) return false;
+  if (SAFE_CODE_ENV_EXPR_RE.test(value)) return false;
   const lower = value.toLowerCase();
   if (BENIGN_SECRET_PROSE.has(lower)) return false;
   const hasNonAlphaComplexity = /\d/.test(value) || /[^A-Za-z\p{L}]/u.test(value);
@@ -160,7 +234,7 @@ export function buildAnonLitePreEmailRules(): CompiledGdprPopiaRule[] {
       regex: /https?:\/\/[^:/@\s"']{1,128}:[^:/@\s"']{1,128}@/gi,
       replacement: "[REDACTED:connection_string]",
       severity: "high",
-      validate: () => true,
+      validate: isValidHttpBasicAuthUrl,
       optIn: true,
     },
     {
@@ -297,8 +371,18 @@ export function buildAnonLiteRules(): CompiledGdprPopiaRule[] {
       optIn: true,
     },
     {
+      name: "passport_ru_obfuscated",
+      regex:
+        /(?<![\dA-Za-z_])\d{2}[ \u200B-\u200F\uFEFF\u2060\u00AD\u202A-\u202E\u2066-\u2069]?\d{2}[\u200B-\u200F\uFEFF\u2060\u00AD\u202A-\u202E\u2066-\u2069]+\d{6}(?![\dA-Za-z_])/g,
+      replacement: "[RU_PASSPORT_REDACTED]",
+      severity: "high",
+      validate: isValidObfuscatedRuPassport,
+      optIn: true,
+    },
+    {
       name: "anon_labelled_secret",
-      regex: /(?<=[:=\s"'])(?![$%\[<{])[^\s"'\\,;)\]}<>:=]{3,128}={0,2}(?=$|[\s"'\\,;)\]}<>])/gu,
+      regex:
+        /(?<=[:=\s"'])(?![$%\[<{])[^\s"'\\,;()\[\]{}<>:=]{3,128}={0,2}(?=$|[\s"'\\,;)\]}<>])/gu,
       replacement: "[REDACTED:secret]",
       severity: "high",
       validate: isValidAnonLabelledSecret,

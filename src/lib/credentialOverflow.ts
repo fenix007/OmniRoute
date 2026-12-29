@@ -18,7 +18,7 @@ function variableContinuation(text: string): RegExp | undefined {
   for (const { regex } of CREDENTIAL_PATTERNS) {
     // Only an unbounded final character class can consume future token bytes.
     // Derive it from the catalog instead of maintaining a second policy table.
-    const terminal = /(\[[^\]]+\])\{\d+,\}(?:\\b)?$/.exec(regex.source);
+    const terminal = /(\[[^\]]+\])\{\d+,\}(?:\\b|\(\?![^)]+\))?$/.exec(regex.source);
     if (!terminal) continue;
     for (const match of text.matchAll(new RegExp(regex.source, regex.flags))) {
       if (match.index! + match[0].length === text.length) return new RegExp(`^${terminal[1]}+`);

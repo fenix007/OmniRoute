@@ -25,7 +25,11 @@ import {
   isValidGenericPhone,
   precedingContext,
 } from "@/shared/utils/piiPatterns";
-import { buildAnonLitePreEmailRules, buildAnonLiteRules } from "@/shared/utils/piiAnonLitePatterns";
+import {
+  buildAnonLitePreEmailRules,
+  buildAnonLiteRules,
+  hasAnonIgnoredChars,
+} from "@/shared/utils/piiAnonLitePatterns";
 import { buildSharedPiiRule } from "@/shared/utils/piiCommonPatterns";
 
 const isEnabled = () => isFeatureFlagEnabled("PII_RESPONSE_SANITIZATION");
@@ -356,18 +360,23 @@ function scanPatternMatches(
   if (pattern.name === "email" && !ctx.text.includes("@")) {
     return endMatchIndex;
   }
+  const isRawObfuscated = pattern.name === "passport_ru_obfuscated";
+  if (isRawObfuscated && !hasAnonIgnoredChars(ctx.text)) {
+    return endMatchIndex;
+  }
+  const scanTarget = isRawObfuscated ? ctx.text : ctx.cleanText;
   let nextEndMatchIndex = endMatchIndex;
-  for (const match of collectPatternMatches(pattern, ctx.cleanText)) {
+  for (const match of collectPatternMatches(pattern, scanTarget)) {
     const cleanStart = match.index;
     const cleanEnd = cleanStart + match.text.length;
-    const start = ctx.cleanToOrig[cleanStart];
-    const end = ctx.cleanToOrig[cleanEnd];
+    const start = isRawObfuscated ? cleanStart : ctx.cleanToOrig[cleanStart];
+    const end = isRawObfuscated ? cleanEnd : ctx.cleanToOrig[cleanEnd];
 
-    if (!isValidPatternMatch(pattern, match.text, ctx.cleanText, cleanStart)) {
+    if (!isValidPatternMatch(pattern, match.text, scanTarget, cleanStart)) {
       continue;
     }
 
-    if (ctx.isStreaming && cleanEnd === ctx.cleanText.length) {
+    if (ctx.isStreaming && cleanEnd === scanTarget.length) {
       // Prevent premature redaction of variable-length PII touching the end of the streaming buffer.
       // Clamp maximum match length to 100 to prevent infinite buffer accumulation (OOM).
       const matchLength = cleanEnd - cleanStart;

@@ -11,6 +11,7 @@ import {
 } from "./credentialProtectionScope";
 import { BaseGuardrail, type GuardrailContext, type GuardrailResult } from "./base";
 import { resolveGuardrailPolicy } from "./anonPolicy";
+import { buildAnonCleanTextMap } from "@/shared/utils/piiAnonLitePatterns";
 
 export { CREDENTIAL_PATTERNS };
 export type { CredentialPattern } from "@omniroute/open-sse/utils/credentialPatterns.ts";
@@ -55,8 +56,100 @@ const OPAQUE_FIELD_KEYS = new Set([
   "encrypted_index",
 ]);
 
-export function redactCredentials(text: string, opaque = false): CredentialRedactionResult {
+export interface RedactCredentialsOptions {
+  /**
+   * When true (active under `enforce_anon`), scan an index-mapped view with
+   * zero-width / word-joiner / bidi chars removed so obfuscated tokens like
+   * `ghp_\u200D...` or `post\u200Bgres://...` are caught without mutating
+   * non-credential text (e.g. ZWJ emojis).
+   */
+  stripIgnoredChars?: boolean;
+}
+
+function redactCredentialsMapped(
+  text: string,
+  opaque: boolean,
+  cleanText: string,
+  cleanToOrig: number[]
+): CredentialRedactionResult {
+  const spans: Array<{
+    start: number;
+    end: number;
+    order: number;
+    name: string;
+    replacement: string;
+  }> = [];
+
+  for (let order = 0; order < CREDENTIAL_PATTERNS.length; order++) {
+    const p = CREDENTIAL_PATTERNS[order];
+    if (opaque && !OPAQUE_PATTERN_NAMES.has(p.name)) continue;
+    p.regex.lastIndex = 0;
+    for (const match of cleanText.matchAll(new RegExp(p.regex.source, p.regex.flags))) {
+      const idx = match.index ?? 0;
+      const prefixLen = match[1]?.length ?? 0;
+      const cleanStart = idx + prefixLen;
+      const cleanEnd = idx + match[0].length;
+      const origStart =
+        prefixLen > 0 && cleanStart > 0 ? cleanToOrig[cleanStart - 1] + 1 : cleanToOrig[cleanStart];
+      const origEnd = cleanToOrig[cleanEnd];
+      spans.push({
+        start: origStart,
+        end: origEnd,
+        order,
+        name: p.name,
+        replacement: p.replacement.replace("$1", ""),
+      });
+    }
+  }
+
+  if (spans.length === 0) return { text, detections: [], modified: false };
+
+  spans.sort((a, b) => a.start - b.start || a.order - b.order || b.end - a.end);
+  const merged: typeof spans = [];
+  for (const span of spans) {
+    const prev = merged.at(-1);
+    if (prev && span.start < prev.end) {
+      prev.end = Math.max(prev.end, span.end);
+      if (span.order < prev.order) {
+        prev.order = span.order;
+        prev.name = span.name;
+        prev.replacement = span.replacement;
+      }
+    } else {
+      merged.push({ ...span });
+    }
+  }
+
+  let result = "";
+  let cursor = 0;
+  const counts = new Map<string, number>();
+  for (const span of merged) {
+    result += text.slice(cursor, span.start) + span.replacement;
+    cursor = span.end;
+    counts.set(span.name, (counts.get(span.name) ?? 0) + 1);
+  }
+  result += text.slice(cursor);
+
+  const detections: Array<{ type: string; count: number }> = [];
+  for (const p of CREDENTIAL_PATTERNS) {
+    const count = counts.get(p.name);
+    if (count) detections.push({ type: p.name, count });
+  }
+  return { text: result, detections, modified: result !== text };
+}
+
+export function redactCredentials(
+  text: string,
+  opaque = false,
+  options?: RedactCredentialsOptions
+): CredentialRedactionResult {
   if (typeof text !== "string" || !text) return { text, detections: [], modified: false };
+  if (options?.stripIgnoredChars && !opaque) {
+    const mapped = buildAnonCleanTextMap(text);
+    if (mapped) {
+      return redactCredentialsMapped(text, opaque, mapped.cleanText, mapped.cleanToOrig);
+    }
+  }
   let result = text;
   const detections: Array<{ type: string; count: number }> = [];
   for (const p of CREDENTIAL_PATTERNS) {
@@ -95,13 +188,17 @@ function walkValue(
   detections: Array<{ type: string; count: number }>,
   seen = new WeakSet<object>(),
   opaque = false,
-  depth = 0
+  depth = 0,
+  stripIgnoredChars = false
 ): { modified: boolean; value: unknown } {
   if (typeof value === "string") {
     // #13462: Skip redaction for base64-encoded image data URLs — applying
     // credential regexes to binary transport data corrupts valid base64.
     if (isImageDataUrl(value)) return { modified: false, value };
-    const r = redactCredentials(value, opaque || isOpaqueBlob(value));
+    const isOpaque = opaque || isOpaqueBlob(value);
+    const r = redactCredentials(value, isOpaque, {
+      stripIgnoredChars: stripIgnoredChars && !isOpaque,
+    });
     if (r.detections.length) detections.push(...r.detections);
     return { modified: r.modified, value: r.text };
   }
@@ -111,7 +208,7 @@ function walkValue(
     seen.add(value);
     let next: unknown[] | null = null;
     for (let index = 0; index < value.length; index++) {
-      const r = walkValue(value[index], detections, seen, false, depth + 1);
+      const r = walkValue(value[index], detections, seen, false, depth + 1, stripIgnoredChars);
       if (r.modified && !next) next = value.slice(0, index);
       if (next) next[index] = r.value;
     }
@@ -132,7 +229,14 @@ function walkValue(
       const redactedHeader = structuredHeader ? redactHeaderValue(entryValue) : null;
       const r = structuredHeader
         ? { modified: redactedHeader !== entryValue, value: redactedHeader }
-        : walkValue(entryValue, detections, seen, OPAQUE_FIELD_KEYS.has(key), depth + 1);
+        : walkValue(
+            entryValue,
+            detections,
+            seen,
+            OPAQUE_FIELD_KEYS.has(key),
+            depth + 1,
+            stripIgnoredChars
+          );
       if (structuredHeader && r.modified) detections.push({ type: "auth_header", count: 1 });
       if (r.modified && !next) {
         next = Object.create(prototype) as JsonRecord;
@@ -162,18 +266,20 @@ function isImageDataUrl(value: string): boolean {
 /** Walk request payloads without changing safe values. */
 function redactPayload(
   payload: unknown,
-  detections: Array<{ type: string; count: number }>
+  detections: Array<{ type: string; count: number }>,
+  stripIgnoredChars = false
 ): { modified: boolean; payload: unknown } {
-  const r = walkValue(payload, detections);
+  const r = walkValue(payload, detections, new WeakSet<object>(), false, 0, stripIgnoredChars);
   return { modified: r.modified, payload: r.value };
 }
 
 /** Walk provider responses and redact credentials. */
 function redactResponse(
   response: unknown,
-  detections: Array<{ type: string; count: number }>
+  detections: Array<{ type: string; count: number }>,
+  stripIgnoredChars = false
 ): { modified: boolean; response: unknown } {
-  const r = walkValue(response, detections);
+  const r = walkValue(response, detections, new WeakSet<object>(), false, 0, stripIgnoredChars);
   return { modified: r.modified, response: r.value };
 }
 const TOO_DEEP_BLOCK = {
@@ -196,10 +302,11 @@ export class CredentialMaskerGuardrail extends BaseGuardrail {
     if (!policy.forceCredentialMasking && !(await isCredentialRedactionEnabled())) {
       return { block: false };
     }
+    const stripIgnoredChars = policy.mode === "enforce_anon";
     const detections: Array<{ type: string; count: number }> = [];
     let redacted: ReturnType<typeof redactPayload>;
     try {
-      redacted = redactPayload(payload, detections);
+      redacted = redactPayload(payload, detections, stripIgnoredChars);
     } catch (error) {
       if (error instanceof CredentialWalkDepthError) return TOO_DEEP_BLOCK;
       throw error;
@@ -222,10 +329,11 @@ export class CredentialMaskerGuardrail extends BaseGuardrail {
     if (!policy.forceCredentialMasking && !(await isCredentialRedactionEnabled())) {
       return { block: false };
     }
+    const stripIgnoredChars = policy.mode === "enforce_anon";
     const detections: Array<{ type: string; count: number }> = [];
     let redacted: ReturnType<typeof redactResponse>;
     try {
-      redacted = redactResponse(response, detections);
+      redacted = redactResponse(response, detections, stripIgnoredChars);
     } catch (error) {
       if (error instanceof CredentialWalkDepthError) return TOO_DEEP_BLOCK;
       throw error;

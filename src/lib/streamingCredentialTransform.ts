@@ -319,7 +319,8 @@ const ALPHA_UPPER = "A-Z";
 const DIGITS = "0-9";
 const MIME_TAIL = new RegExp(`^[${ALPHA_LOWER}${ALPHA_UPPER}${DIGITS}.+-]+$`);
 const BASE64_TAIL = new RegExp(`^[${ALPHA_LOWER}${ALPHA_UPPER}${DIGITS}+/=]+`);
-function redactOutsideDataUrls(text: string): string {
+function redactOutsideDataUrls(text: string, stripIgnoredChars = false): string {
+  const opts = stripIgnoredChars ? { stripIgnoredChars: true } : undefined;
   let cursor = 0;
   let rebuilt = "";
   let hasDataUrl = false;
@@ -341,12 +342,12 @@ function redactOutsideDataUrls(text: string): string {
       continue;
     }
     hasDataUrl = true;
-    rebuilt += redactCredentials(text.slice(cursor, mimeAt)).text;
+    rebuilt += redactCredentials(text.slice(cursor, mimeAt), false, opts).text;
     rebuilt += text.slice(mimeAt, payloadStart + tail[0].length);
     cursor = payloadStart + tail[0].length;
   }
-  if (!hasDataUrl) return redactCredentials(text).text;
-  return rebuilt + redactCredentials(text.slice(cursor)).text;
+  if (!hasDataUrl) return redactCredentials(text, false, opts).text;
+  return rebuilt + redactCredentials(text.slice(cursor), false, opts).text;
 }
 
 export type ChoiceBufferStore = {
@@ -805,6 +806,7 @@ type MetadataWindowLimits = {
   maxBufferedBytes: number;
   bufferedBytes: () => number;
   track: (before: string, after: string) => void;
+  enforceAnon?: boolean;
 };
 
 /** How much of a metadata value can leave now; the rest stays held under its path. */
@@ -846,7 +848,7 @@ function createMetadataWindow(
   store: MetadataBufferStore,
   limits: MetadataWindowLimits
 ): MetadataWindow {
-  const { windowSize, maxBufferedBytes, bufferedBytes, track } = limits;
+  const { windowSize, maxBufferedBytes, bufferedBytes, track, enforceAnon = false } = limits;
   const encoder = new TextEncoder();
   const known: ValuePrefixes = {
     prefixes: PARTIAL_PREFIXES.map(({ prefix }) => prefix),
@@ -864,8 +866,12 @@ function createMetadataWindow(
     if (rest && values) heldValues.set(path, values);
     else heldValues.delete(path);
   };
-  const mask = (text: string, own: CredentialSpan[]): string =>
-    own.length ? maskSpans(text, joinedSpans(text, own)) : redactOutsideDataUrls(text);
+  const mask = (text: string, own: CredentialSpan[]): string => {
+    const base = own.length
+      ? maskSpans(text, joinedSpans(text, own))
+      : redactOutsideDataUrls(text, enforceAnon);
+    return enforceAnon && own.length ? redactOutsideDataUrls(base, true) : base;
+  };
   const release = (path: string): string => {
     const raw = store.get(path);
     const { spans } = valuesOf(path);
@@ -954,7 +960,8 @@ export function createCredentialSseTransform(
       : enforceAnon
         ? ANON_SSE_MAX_BUFFER_BYTES
         : DEFAULT_MAX_DEFERRED_BYTES;
-  const redactText = options?.redactFn ?? redactOutsideDataUrls;
+  const redactText =
+    options?.redactFn ?? ((value: string) => redactOutsideDataUrls(value, enforceAnon));
   let bufferedBytes = 0;
 
   const track = (before: string, after: string) => {
@@ -1039,6 +1046,7 @@ export function createCredentialSseTransform(
     maxBufferedBytes,
     bufferedBytes: () => bufferedBytes,
     track,
+    enforceAnon,
   });
 
   return createSseTextTransform(processor, onFlush, undefined, {

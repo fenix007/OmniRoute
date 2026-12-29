@@ -23,9 +23,10 @@ import {
   precedingContext,
 } from "@/shared/utils/piiPatterns";
 import {
+  buildAnonCleanTextMap,
   buildAnonLitePreEmailRules,
   buildAnonLiteRules,
-  stripAnonIgnoredChars,
+  hasAnonIgnoredChars,
 } from "@/shared/utils/piiAnonLitePatterns";
 import { buildSharedPiiRule, type SharedPiiPatternName } from "@/shared/utils/piiCommonPatterns";
 
@@ -619,10 +620,46 @@ function tokenizeMatches(text, rule, tokenize) {
  */
 function processPII(text, redact = false, options?: PiiRuleOptions) {
   const detections: Array<{ type: string; count: number }> = [];
-  let processed = options?.includeOptIn ? stripAnonIgnoredChars(text) : text;
+  let processed = text;
   const tokenize = redact && typeof options?.tokenize === "function" ? options.tokenize : undefined;
+  const useCleanMap = options?.includeOptIn === true;
 
   for (const rule of resolvePiiRules(options)) {
+    const isRawObfuscatedRule = rule.name === "passport_ru_obfuscated";
+    if (isRawObfuscatedRule && !hasAnonIgnoredChars(processed)) {
+      continue;
+    }
+
+    const mapped = useCleanMap && !isRawObfuscatedRule ? buildAnonCleanTextMap(processed) : null;
+
+    if (mapped) {
+      const scanText = mapped.cleanText;
+      const { cleanToOrig } = mapped;
+      const spans = tokenize ? vaultTokenSpans(scanText) : [];
+      let count = 0;
+      let output = "";
+      let origCursor = 0;
+      const re = new RegExp(rule.pattern.source, rule.pattern.flags);
+      for (const match of scanText.matchAll(re)) {
+        const cleanIndex = match.index ?? 0;
+        if (spans.length > 0 && insideSpan(spans, cleanIndex)) continue;
+        if (rule.validate && !rule.validate(match[0], precedingContext(scanText, cleanIndex))) {
+          continue;
+        }
+        const origStart = cleanToOrig[cleanIndex];
+        const origEnd = cleanToOrig[cleanIndex + match[0].length];
+        if (origStart < origCursor) continue;
+        count++;
+        output += processed.slice(origCursor, origStart) + piiSubstitute(rule, match[0], tokenize);
+        origCursor = origEnd;
+      }
+      if (count > 0) {
+        detections.push({ type: rule.name, count });
+        if (redact) processed = output + processed.slice(origCursor);
+      }
+      continue;
+    }
+
     if (rule.validate) {
       const validated = redactValidatedMatches(processed, rule, redact, tokenize);
       if (validated.count > 0) {

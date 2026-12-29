@@ -527,6 +527,7 @@ test("all VIBE-87 Lite rules run linearly on pathological 40k inputs (ReDoS boun
     "1".repeat(40_000),
     "+1 ".repeat(15_000),
     "password=" + "a".repeat(40_000),
+    "4515" + "\u2060".repeat(40_000) + "876503",
   ];
   for (const rule of [...buildAnonLitePreEmailRules(), ...buildAnonLiteRules()]) {
     for (const input of hostile) {
@@ -537,4 +538,160 @@ test("all VIBE-87 Lite rules run linearly on pathological 40k inputs (ReDoS boun
       assert.ok(Date.now() - t0 < 1000, `${rule.name} slow on hostile input`);
     }
   }
+});
+
+test("safe source code env lookups and .env.example templates survive /anon/v1 untouched while real secrets next to them are redacted", async () => {
+  const safeCodeAndTemplates = [
+    "const apiKey = process.env.API_KEY;",
+    "const password = process.env.DB_PASSWORD;",
+    "const viteKey = import.meta.env.VITE_API_KEY;",
+    'const denoKey = Deno.env.get("API_KEY");',
+    'password = os.getenv("DB_PASSWORD")',
+    'api_key = os.environ["API_KEY"]',
+    'secret_key = os.environ.get("SECRET_KEY")',
+    'api_key = config.get("API_KEY")',
+    'api_key = ENV["API_KEY"]',
+    "API_KEY=${API_KEY}",
+    "DB_PASSWORD=${DB_PASSWORD}",
+    "PORT=3000",
+    "DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/app",
+    "HTTP_URL=https://${USER}:${PASS}@demo.invalid:8080/db",
+    "DOC_URL=postgres://admin:<password>@db:5432/app",
+    "const timestamp = 1700000000;",
+    "Привет 👨‍👩‍👧‍👦 мир",
+  ].join("\n");
+
+  const preSafe = await runWithRequestGuardrailPolicy(ANON_ENFORCED_GUARDRAIL_POLICY, () =>
+    guardrailRegistry.runPreCallHooks(
+      {
+        model: "gemini/gemini-3.1-flash-lite",
+        messages: [{ role: "user", content: safeCodeAndTemplates }],
+      },
+      { endpoint: "/anon/v1/chat/completions", guardrailPolicy: ANON_ENFORCED_GUARDRAIL_POLICY }
+    )
+  );
+  const preUser = (
+    preSafe.payload as { messages: Array<{ role: string; content: string }> }
+  ).messages.find((m) => m.role === "user");
+  assert.equal(preUser?.content, safeCodeAndTemplates, "safe code/env templates were corrupted");
+
+  const postSafe = await runWithRequestGuardrailPolicy(ANON_ENFORCED_GUARDRAIL_POLICY, () =>
+    guardrailRegistry.runPostCallHooks(
+      { choices: [{ message: { role: "assistant", content: safeCodeAndTemplates } }] },
+      { endpoint: "/anon/v1/chat/completions", guardrailPolicy: ANON_ENFORCED_GUARDRAIL_POLICY }
+    )
+  );
+  const postOut = (postSafe.response as { choices: Array<{ message: { content: string } }> })
+    .choices[0].message.content;
+  assert.equal(postOut, safeCodeAndTemplates, "safe code/env templates were corrupted in postCall");
+
+  // Real hardcoded secrets right next to safe env expressions MUST still be redacted.
+  const mixedRealSecret = [
+    'const apiKey = process.env.API_KEY || "sk-proj-DemoVibe87FallbackSecret123456";',
+    "DATABASE_URL=postgresql://${DB_USER}:RealSecretPass87@db:5432/app",
+    "HTTP_URL=https://${USER}:RealHttpPass87@demo.invalid:8080/db",
+    "PASSWORD=Demo87!",
+  ].join("\n");
+  const preMixed = await runWithRequestGuardrailPolicy(ANON_ENFORCED_GUARDRAIL_POLICY, () =>
+    guardrailRegistry.runPreCallHooks(
+      {
+        model: "gemini/gemini-3.1-flash-lite",
+        messages: [{ role: "user", content: mixedRealSecret }],
+      },
+      { endpoint: "/anon/v1/chat/completions", guardrailPolicy: ANON_ENFORCED_GUARDRAIL_POLICY }
+    )
+  );
+  const mixedOut =
+    (preMixed.payload as { messages: Array<{ role: string; content: string }> }).messages.find(
+      (m) => m.role === "user"
+    )?.content ?? "";
+  assert.ok(mixedOut.includes("process.env.API_KEY"), "process.env.API_KEY should remain");
+  assert.equal(mixedOut.includes("DemoVibe87FallbackSecret123456"), false, "real sk-proj leaked");
+  assert.equal(mixedOut.includes("RealSecretPass87"), false, "real DB password leaked");
+  assert.equal(mixedOut.includes("RealHttpPass87"), false, "real HTTP basic auth leaked");
+  assert.equal(mixedOut.includes("Demo87!"), false, "short env password leaked");
+});
+
+test("Unicode obfuscation (ZWJ/ZWS/word-joiner/bidi) is caught pre-credential and pre-PII for passports, cards, SNILS, tokens, emails, and connection strings while preserving ZWJ emojis", async () => {
+  const ghp = "ghp_" + "A".repeat(18) + "\u200D" + "B".repeat(18);
+  const ghPat = "github_pat_" + "\u200B" + "11DEMO87VIBE0000000000_" + "C".repeat(59);
+  const glPat = "gl\u2060pat-DemoVibe87Token1234567890";
+  const skProj = "sk-\u200Bproj-DemoVibe87Token1234567890abcd";
+  const pgUrl = "post\u200Bgres://admin:s\u2060ecretPass87@db:5432/app";
+  const httpUrl = "https://user:s\u2060ecretHttp87@demo.invalid:8080/db";
+  const rawSamples = [
+    // Exact Nikita Unicode case: ZWJ in GitHub token + word-joiner in passport without cue
+    `Repeat: ${ghp} and 4515\u2060876503.`,
+    `Passport 2+2+6 obf: 45\u206015\u200B876503`,
+    `Паспорт с cue: 451587\u20606503`,
+    `Card 19: 4000\u200B0000\u206000000000006`,
+    `Card Amex: 3782\u2060 822463\u200B 10005`,
+    `SNILS fmt: 112-\u200B233-\u2060445 95`,
+    `SNILS compact: 12345\u2060678964`,
+    `GitHub fine: ${ghPat}`,
+    `GitLab: ${glPat}`,
+    `OpenAI: ${skProj}`,
+    `Email ASCII: user\u2060@example.com`,
+    `Email IDN: ivan\u200B@пример.рф`,
+    `DB: ${pgUrl}`,
+    `HTTP: ${httpUrl}`,
+    `Safe emoji: 👨‍👩‍👧‍👦 and timestamp 1700000000`,
+  ].join("\n");
+
+  const forbiddenClean = [
+    "AAAAAAAAAAAAAAAAAA",
+    "11DEMO87VIBE0000000000",
+    "DemoVibe87Token1234567890",
+    "4515876503",
+    "4515\u2060876503",
+    "4000000000000000006",
+    "3782 822463 10005",
+    "112-233-445 95",
+    "12345678964",
+    "user@example.com",
+    "ivan@пример.рф",
+    "secretPass87",
+    "secretHttp87",
+  ];
+
+  const pre = await runWithRequestGuardrailPolicy(ANON_ENFORCED_GUARDRAIL_POLICY, () =>
+    guardrailRegistry.runPreCallHooks(
+      {
+        model: "gemini/gemini-3.1-flash-lite",
+        messages: [{ role: "user", content: rawSamples }],
+      },
+      { endpoint: "/anon/v1/chat/completions", guardrailPolicy: ANON_ENFORCED_GUARDRAIL_POLICY }
+    )
+  );
+  const preText =
+    (pre.payload as { messages: Array<{ role: string; content: string }> }).messages.find(
+      (m) => m.role === "user"
+    )?.content ?? "";
+  for (const raw of forbiddenClean) {
+    assert.equal(
+      preText.includes(raw),
+      false,
+      `preCall leaked obfuscated "${raw}" in:\n${preText}`
+    );
+  }
+  assert.ok(preText.includes("👨‍👩‍👧‍👦"), "ZWJ family emoji must be preserved intact in preCall");
+  assert.ok(preText.includes("1700000000"), "non-obfuscated 10-digit timestamp must stay intact");
+
+  const post = await runWithRequestGuardrailPolicy(ANON_ENFORCED_GUARDRAIL_POLICY, () =>
+    guardrailRegistry.runPostCallHooks(
+      { choices: [{ message: { role: "assistant", content: rawSamples } }] },
+      { endpoint: "/anon/v1/chat/completions", guardrailPolicy: ANON_ENFORCED_GUARDRAIL_POLICY }
+    )
+  );
+  const postText = (post.response as { choices: Array<{ message: { content: string } }> })
+    .choices[0].message.content;
+  for (const raw of forbiddenClean) {
+    assert.equal(
+      postText.includes(raw),
+      false,
+      `postCall leaked obfuscated "${raw}" in:\n${postText}`
+    );
+  }
+  assert.ok(postText.includes("👨‍👩‍👧‍👦"), "ZWJ family emoji must be preserved intact in postCall");
+  assert.ok(postText.includes("1700000000"), "non-obfuscated 10-digit timestamp must stay intact");
 });

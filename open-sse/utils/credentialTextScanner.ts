@@ -1,5 +1,7 @@
 import {
   CREDENTIAL_PATTERNS,
+  PLACEHOLDER_PASSWORD_RE,
+  SAFE_CODE_ENV_EXPR_RE,
   SECRET_LABEL_KEYWORDS,
   type CredentialPattern,
   type CredentialScannerDescriptor,
@@ -164,6 +166,8 @@ export function* isOpaqueBlobAsync(
 const REFERENCE =
   /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)$/;
 const MARKER = /^(?:<password>|\[REDACTED(?::[A-Za-z0-9_]+)?\]|<<PII_[A-Za-z0-9_]{1,40}>>)$/;
+const SAFE_ASSIGNMENT_EXPR =
+  /^(?:process\.env\.[A-Za-z_][A-Za-z0-9_]*|import\.meta\.env\.[A-Za-z_][A-Za-z0-9_]*|Deno\.env\.get\([^)\r\n]{0,64}\)|Bun\.env\.[A-Za-z_][A-Za-z0-9_]*|os\.getenv\([^)\r\n]{0,64}\)|os\.environ(?:\.get\([^)\r\n]{0,64}\)|\[[^\]\r\n]{1,64}\])|System\.getenv\([^)\r\n]{0,64}\)|ENV(?:\.fetch\([^)\r\n]{0,64}\)|\[[^\]\r\n]{1,64}\]))\s*;?$/;
 // Compiled once: the label lane tests a bounded window at every word start, so building a RegExp
 // there would add a per-position compile to every scan.
 const LABEL_KEYWORD_TAIL = new RegExp(`(?:${SECRET_LABEL_KEYWORDS})$`, "i");
@@ -220,7 +224,11 @@ function* isPreservedValue(
   budget: CredentialScanBudget
 ): Generator<void, boolean, void> {
   if (start === end) return true;
-  if (end - start <= 64 && MARKER.test(text.slice(start, end))) return true;
+  if (end - start <= 128) {
+    const slice = text.slice(start, end);
+    if (end - start <= 64 && MARKER.test(slice)) return true;
+    if (SAFE_ASSIGNMENT_EXPR.test(slice)) return true;
+  }
   return yield* preservedReference(text, start, end, budget);
 }
 
@@ -543,6 +551,8 @@ function* connectionEnd(
   budget: CredentialScanBudget
 ): Generator<void, number, void> {
   let p = start + prefix.length;
+  let passStart = -1;
+  let passEnd = -1;
   for (const separator of [":", "@"]) {
     const begin = p;
     while (p < text.length && !/[:/@\s"']/.test(text[p])) {
@@ -550,6 +560,13 @@ function* connectionEnd(
       if (budget.step()) yield;
     }
     if (p === begin || text[p++] !== separator) return start;
+    if (separator === "@") {
+      passStart = begin;
+      passEnd = p - 1;
+    }
+  }
+  if (passStart >= 0 && PLACEHOLDER_PASSWORD_RE.test(text.slice(passStart, passEnd))) {
+    return start;
   }
   return p;
 }
@@ -595,9 +612,11 @@ function* labelSpan(
     header ? "A-Za-z0-9._~+/=-" : "A-Za-z0-9._~+/=!@#$%^*:-",
     budget
   );
-  return end - p >= (header ? 10 : 12) && text[p] !== "$" && text[p] !== "%"
-    ? { start: p, end, type: pattern.name, kind: "signature" }
-    : null;
+  if (end - p < (header ? 10 : 12) || text[p] === "$" || text[p] === "%") return null;
+  const nextChar = text[end];
+  if (nextChar === "(" || nextChar === "[") return null;
+  if (SAFE_CODE_ENV_EXPR_RE.test(text.slice(p, Math.min(text.length, p + 48)))) return null;
+  return { start: p, end, type: pattern.name, kind: "signature" };
 }
 
 function* labelEndOffset(
