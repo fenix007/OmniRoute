@@ -37,6 +37,7 @@ import {
   isRequestScopedMisalignmentRefusal,
 } from "@omniroute/open-sse/utils/providerSafety.ts";
 import { isMusePolicyRefusal } from "@omniroute/open-sse/services/musePolicyRefusal.ts";
+import { usesMuseOAuthOwnership } from "./museSessionOwnership.ts";
 import { isAntigravityRequestRefusal } from "@omniroute/open-sse/services/antigravity429Guard.ts";
 import {
   buildAllExpiredCredentials,
@@ -1116,6 +1117,8 @@ async function materializeConnection(
     requestedModel?: string | null;
     selectedByApiKeyPreference?: boolean;
     preferredFallbackAvailable?: boolean;
+    /** Chosen by an availability check: a dispatch must choose again to record the use. */
+    useNotRecorded?: boolean;
   } = {}
 ) {
   const providerSpecificData = await hydrateConnectionProviderSpecificData(connection);
@@ -2575,6 +2578,24 @@ export async function getProviderCredentials(
       providerDefaultConcurrency
     );
 
+    // A use counts when the dispatch chooses the account. A lease records it on commit, and a
+    // combo that only asks whether a target can run records nothing. In two cases the check
+    // records the use too. One is Muse with OAuth accounts, where the session's owner is claimed
+    // from the account the check chose. The other is the trial of a switched-off account, because
+    // the dispatch sends with the credentials the check returned. With pinned-session admission
+    // the dispatch chooses again, so that account still counts twice.
+    const checkOnly =
+      options.affinityReadOnly === true &&
+      !options.lease &&
+      explicitProbeKind !== "probe" &&
+      !(provider === "muse-code" && usesMuseOAuthOwnership(activeInventoryConnections));
+    let useNotRecorded = false;
+    const recordUse = async (commit: () => Promise<void> | void) => {
+      if (options.lease) commitSelectionSideEffects = commit;
+      else if (checkOnly) useNotRecorded = true;
+      else await commit();
+    };
+
     if (connection) {
       // Active lease, API-key preference, or session affinity selected before global routing.
     } else if (strategy === "round-robin") {
@@ -2602,9 +2623,7 @@ export async function getProviderCredentials(
           );
           // Update lastUsedAt and increment count (await to ensure persistence)
           const nextCount = (connection.consecutiveUseCount || 0) + 1;
-          const commit = planLastUsedCommit(connection, connectionsRaw, nextCount);
-          if (options.lease) commitSelectionSideEffects = commit;
-          else await commit();
+          await recordUse(planLastUsedCommit(connection, connectionsRaw, nextCount));
         } else {
           // Pick the least recently used (excluding current if possible)
           // Also penalize accounts with high backoffLevel (previously rate-limited)
@@ -2616,9 +2635,7 @@ export async function getProviderCredentials(
           );
 
           // Update lastUsedAt and reset count to 1 (await to ensure persistence)
-          const commit = planLastUsedCommit(connection, connectionsRaw, 1);
-          if (options.lease) commitSelectionSideEffects = commit;
-          else await commit();
+          await recordUse(planLastUsedCommit(connection, connectionsRaw, 1));
         }
       } else {
         // Fallback scenario: excluded an account due to failure
@@ -2631,9 +2648,7 @@ export async function getProviderCredentials(
         );
 
         // Update lastUsedAt and reset count to 1 (await to ensure persistence)
-        const commit = planLastUsedCommit(connection, connectionsRaw, 1);
-        if (options.lease) commitSelectionSideEffects = commit;
-        else await commit();
+        await recordUse(planLastUsedCommit(connection, connectionsRaw, 1));
       }
     } else if (strategy === "p2c") {
       const candidatePool = orderedConnections;
@@ -2705,9 +2720,7 @@ export async function getProviderCredentials(
       // call, forever — the opposite of the documented behaviour, and silent.
       // round-robin is the only other strategy that reads lastUsedAt and it has
       // always committed here; least-used now does the same.
-      const commit = planLastUsedCommit(connection, connectionsRaw, 1);
-      if (options.lease) commitSelectionSideEffects = commit;
-      else await commit();
+      await recordUse(planLastUsedCommit(connection, connectionsRaw, 1));
     } else if (strategy === "quota-deadline" && resolvedId === "codex") {
       const picked = selectCodexDeadlineConnection(
         orderedConnections.map((candidate) => ({
@@ -2728,9 +2741,7 @@ export async function getProviderCredentials(
       } else {
         connection = pickByLastUsed(orderedConnections);
       }
-      const commit = planLastUsedCommit(connection, connectionsRaw, 1);
-      if (options.lease) commitSelectionSideEffects = commit;
-      else await commit();
+      await recordUse(planLastUsedCommit(connection, connectionsRaw, 1));
     } else if (strategy === "cost-optimized") {
       // Cost Optimized: sort by priority ascending (lower = cheaper/preferred)
       // Future: can be enhanced with actual cost data per provider
@@ -2738,11 +2749,11 @@ export async function getProviderCredentials(
     } else if (strategy === "strict-random") {
       // Strict Random: shuffle deck — uses each account once before reshuffling
       const ids = orderedConnections.map((c) => c.id);
-      if (options.lease) {
+      if (options.lease || checkOnly) {
         const plan = planNextFromDeckSync(`conn:${provider}`, ids);
         connection =
           orderedConnections.find((c) => c.id === plan.selectedId) || orderedConnections[0];
-        commitSelectionSideEffects = plan.commit;
+        await recordUse(plan.commit);
       } else {
         const selectedId = getNextFromDeckSync(`conn:${provider}`, ids);
         connection = orderedConnections.find((c) => c.id === selectedId) || orderedConnections[0];
@@ -2871,6 +2882,7 @@ export async function getProviderCredentials(
       requestedModel,
       selectedByApiKeyPreference,
       preferredFallbackAvailable,
+      ...(useNotRecorded ? { useNotRecorded } : {}),
     });
   } finally {
     selectionLock?.release();

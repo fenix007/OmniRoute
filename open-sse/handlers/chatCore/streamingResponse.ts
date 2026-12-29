@@ -5,6 +5,7 @@ import type {
   HttpAttemptRejectionSlot,
 } from "../../utils/providerHttpAttempts.ts";
 import { projectFailureUsageErrorCode } from "./failureUsage.ts";
+import { applyTransportReplayPolicy } from "../../utils/noReplayResponse.ts";
 import {
   isComboPerModelTimeoutAbort,
   isHedgeCancelledReasonError,
@@ -707,6 +708,7 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
         getRetryAfterMs(error)
       );
       localLimiterErrors.markTrustedLocalRateLimitResponse(result.response, error);
+      applyTransportReplayPolicy(error, result.response);
       return {
         response: {
           ...result,
@@ -737,6 +739,7 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
       upstreamErrorType
     );
     localLimiterErrors.markTrustedLocalRateLimitResponse(result.response, error);
+    applyTransportReplayPolicy(error, result.response);
     return {
       // A response that already arrived makes a later failure mid-response, not a
       // pre-response drop (#23766).

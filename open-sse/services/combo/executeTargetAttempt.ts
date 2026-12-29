@@ -519,7 +519,7 @@ export async function executeTargetAttempt(
           kind: qualityFailure.kind,
         });
         state.fallbackCount++;
-        state.requestScopedFailureSeen ||= qualityFailure.requestScoped;
+        state.requestScopedFailureSeen ||= quality.upstreamFailure?.requestScoped === true;
         if (qualityFailure.requestScoped)
           state.requestScopedRejectedModelKeys?.add(requestScopedReplayKey(modelStr));
         if (
