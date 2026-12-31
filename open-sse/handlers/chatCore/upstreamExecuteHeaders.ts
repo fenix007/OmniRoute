@@ -29,6 +29,7 @@ export function buildUpstreamHeadersForExecute(opts: {
   provider: string | null | undefined;
   model: string | null | undefined;
   resolvedModel: string;
+  requestedModel?: string | null;
   sourceFormat: string;
   connectionCustomUserAgent: string;
   connectionCustomHeaders?: Record<string, string>;
@@ -40,21 +41,35 @@ export function buildUpstreamHeadersForExecute(opts: {
     provider,
     model,
     resolvedModel,
+    requestedModel,
     sourceFormat,
     connectionCustomUserAgent,
     connectionCustomHeaders,
     settings,
   } = opts;
 
+  const requestedTrimmed = typeof requestedModel === "string" ? requestedModel.trim() : "";
+  const requestedBare = requestedTrimmed
+    ? requestedTrimmed.includes("/")
+      ? requestedTrimmed.slice(requestedTrimmed.indexOf("/") + 1)
+      : requestedTrimmed
+    : "";
+  const requestedFallbackHeaders =
+    requestedBare && requestedBare !== model && requestedBare !== resolvedModel
+      ? getModelUpstreamExtraHeaders(provider || "", requestedBare, sourceFormat)
+      : {};
+
   const upstreamHeaders: Record<string, string> =
     modelToCall === effectiveModel
       ? {
+          ...requestedFallbackHeaders,
           ...getModelUpstreamExtraHeaders(provider || "", model || "", sourceFormat),
           ...getModelUpstreamExtraHeaders(provider || "", resolvedModel || "", sourceFormat),
         }
       : (() => {
           const r = resolveModelAlias(modelToCall);
           return {
+            ...requestedFallbackHeaders,
             ...getModelUpstreamExtraHeaders(provider || "", modelToCall || "", sourceFormat),
             ...getModelUpstreamExtraHeaders(provider || "", r || "", sourceFormat),
           };
@@ -110,6 +125,7 @@ export function applyResponsesWsUpstreamHeaders(
   opts: {
     provider: string;
     model: string;
+    requestedModel?: string | null;
     providerSpecificData?: { customUserAgent?: unknown; customHeaders?: unknown } | null;
   }
 ): Record<string, string> {
@@ -124,6 +140,7 @@ export function applyResponsesWsUpstreamHeaders(
       provider: opts.provider,
       model: opts.model,
       resolvedModel: resolveModelAlias(opts.model, opts.provider),
+      requestedModel: opts.requestedModel,
       sourceFormat: FORMATS.OPENAI_RESPONSES,
       connectionCustomUserAgent,
       connectionCustomHeaders,

@@ -22,7 +22,7 @@ import { isClaudeWebToolErrorOnly } from "../../utils/claudeServerToolUse.ts";
 import { isSmallEnoughForSemanticCache as defaultIsSmallEnough } from "../../utils/estimateSize.ts";
 import { resolveSemanticCacheConfig } from "../../config/semanticCacheConfig.ts";
 import { getSemanticCacheManager } from "../../services/cache/semanticCacheManager.ts";
-import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
+import { getActiveRequestGuardrailPolicy } from "../../utils/anonGuardrailPolicy.ts";
 
 type LoggerLike = { debug?: (...args: unknown[]) => void } | null | undefined;
 

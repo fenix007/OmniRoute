@@ -1088,6 +1088,7 @@ async function resolveUpstreamRoute(
       applyResponsesWsUpstreamHeaders(executorHeaders, {
         provider: upstream.provider,
         model: upstream.model,
+        requestedModel: upstream.requestedModel,
         providerSpecificData: credentials.providerSpecificData,
       })
     );

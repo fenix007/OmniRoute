@@ -264,9 +264,22 @@ export async function resolveReasoningSourceModels(
         : null;
     const normalized =
       provider && resolvedModel ? `${provider}/${resolvedModel}` : resolvedModel || model;
+    const aliases: string[] = [];
+    const seen = new Set<string>([normalized.toLowerCase()]);
+    const addAlias = (candidate: string | null) => {
+      if (!candidate) return;
+      const key = candidate.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      aliases.push(candidate);
+    };
+    if (provider && !model.includes("/")) {
+      addAlias(`${provider}/${model}`);
+    }
+    addAlias(model);
     return {
       normalized,
-      aliases: normalized.toLowerCase() === model.toLowerCase() ? [] : [model],
+      aliases,
     };
   } catch {
     return { normalized: model, aliases: [] };
@@ -501,9 +514,11 @@ export async function resolveReasoningRoutingRule(
   const capability = capabilityResult.capability;
   const warnings = capabilityResult.warnings;
   if (capability === "unknown") warnings.push("Reasoning capability could not be verified");
+  const matchedSourceModel =
+    inputModels(input).find((candidate) => modelMatches(rule, candidate)) ?? input.sourceModel;
   return {
     rule,
-    sourceModel: input.sourceModel,
+    sourceModel: matchedSourceModel,
     sourceEffort: input.sourceEffort,
     targetModel,
     targetCombo,

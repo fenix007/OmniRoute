@@ -14,7 +14,7 @@ import {
   resolveDisabledGuardrails as defaultResolveDisabled,
   type GuardrailContext,
 } from "@/lib/guardrails";
-import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
+import { getActiveRequestGuardrailPolicy } from "../../utils/anonGuardrailPolicy.ts";
 
 type LoggerLike = GuardrailContext["log"];
 type HeadersLike = Headers | Record<string, unknown> | null;

@@ -48,7 +48,7 @@ import {
   buildGuardrailFailClosedResponse,
   getActiveRequestGuardrailPolicy,
   isGuardrailFailClosedError,
-} from "@/lib/guardrails/anonPolicy";
+} from "../../utils/anonGuardrailPolicy.ts";
 import { recordFinalInputCalibration } from "./contextEstimation.ts";
 import { isEmptyUsage, isEstimatedUsage } from "../../utils/usageTracking.ts";
 

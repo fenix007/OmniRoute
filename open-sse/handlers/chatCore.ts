@@ -56,7 +56,7 @@ import {
 } from "./chatCore/turnExecutionGuard.ts";
 import { checkSemanticCache, isSemanticCacheEnabled } from "./chatCore/semanticCache.ts";
 import { snapshotBodyForCacheWrite } from "./chatCore/semanticCacheStore.ts";
-import { getActiveRequestGuardrailPolicy } from "@/lib/guardrails/anonPolicy";
+import { getActiveRequestGuardrailPolicy } from "../utils/anonGuardrailPolicy.ts";
 import { checkLifecycle, resolveLifecycle } from "./chatCore/modelLifecyclePolicy.ts";
 import {
   shouldDefaultAllowClassifier,
